@@ -24,6 +24,10 @@ When you drive UI components, backend endpoints, database migrations, and deploy
 
 Prompt-only rules ("please do not edit `.env`") fail under pressure. You need structural isolation backed by deterministic lifecycle enforcement.
 
+<p align="center">
+  <img src="assets/before-after-workflow.svg" alt="Single-chat context collapse vs God Mode Matryoshka isolated rooms workflow" width="100%" />
+</p>
+
 ---
 
 ## The Architecture: One Conductor, Isolated Matryoshka Chats
@@ -130,6 +134,10 @@ python3 scripts/security_audit.py --json
 
 Instead of guessing when context has degraded, `update_status_bar.py` reads real token counters from `transcript.jsonl` (`input_tokens + cache_read_tokens + output_tokens` against a `400,000` compaction threshold):
 
+<p align="center">
+  <img src="assets/status-bar-showcase.svg" alt="Live 5-box status bar, real token telemetry, and waiting-human escalation banner" width="100%" />
+</p>
+
 - **Early Rollover for Heavy Coding:** Coding domains (`frontend`, `backend`, `ai_ml`, `devops_infra`, `data_db`) allow at most `1` compaction to finish a narrow edit and trigger mandatory rollover at the 2nd compaction (or `>= 80%` with `1` compaction). Non-coding domains warn at `2/3` and roll over by `3/3`.
 - **Verified Handover & Model Inheritance:** `god_mode.py rollover` verifies that `HANDOVER_*.md` exists with at least `80` characters, appends a scoped `git status --short` and `git diff --stat` snapshot, preserves the outgoing model, spawns the replacement chat, and archives the saturated one.
 - **5-Box Status Bar & `WAITING_HUMAN` Banner:** Renders compact HTML with zero blank lines (`1. Local`, `2. Git`, `3. Checks`, `4. Live`, `5. Chat`), real memory saturation, `Compact X/3`, and instant-open banners when a child requests human approval (`god_mode.py alert`), auto-acknowledging in `PreInvocation` when you reply.
@@ -143,7 +151,7 @@ Instead of guessing when context has degraded, `update_status_bar.py` reads real
 ### Install as an Antigravity Plugin
 
 ```bash
-git clone https://github.com/your-org/Antigravity-God-Mode-PM.git
+git clone https://github.com/NicolaCuomo/Antigravity-God-Mode-PM.git
 cd Antigravity-God-Mode-PM
 agy plugin validate . --strict
 agy plugin install .
