@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# God Mode runtime & local state
+runtime/
+*.log
+*.tmp
+GOD_MODE_STATE.json
+0_MAPPA_GOD_MODE.md
+HANDOVER_*.md
+CONTRACT_*.md
+
+# Secrets & environment
+.env
+.env.*
+*.pem
+*.key
+*.p8
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,16 @@
+{
+  "name": "antigravity-god-mode-pm",
+  "displayName": "Antigravity God Mode PM",
+  "version": "1.0.0",
+  "description": "Multi-chat orchestrator for Antigravity with Matrioska hierarchy, anti-collision hooks, cross-project bridging, context rollover, and a live status bar.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Activate God Mode and split this feature into isolated frontend and backend chats with a shared API contract",
+    "Check context memory and compaction status across all active God Mode chats",
+    "Prepare a handover and roll over the current chat cleanly before context saturation"
+  ],
+  "author": {
+    "name": "Antigravity God Mode Contributors"
+  },
+  "license": "MIT"
+}

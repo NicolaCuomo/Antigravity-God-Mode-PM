@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" fill="none">
+  <defs>
+    <linearGradient id="ba2-bg" x1="0" y1="0" x2="1200" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#05080D"/>
+      <stop offset="55%" stop-color="#080C12"/>
+      <stop offset="100%" stop-color="#0B111E"/>
+    </linearGradient>
+    <radialGradient id="ba2-crimson" cx="50%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#080C12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ba2-blue" cx="50%" cy="76%" r="52%">
+      <stop offset="0%" stop-color="#0984E3" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#080C12" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="ba2-grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#1E293B" stroke-width="0.6" stroke-opacity="0.35"/>
+    </pattern>
+    <marker id="ba2-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#38BDF8"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: 'Montserrat', 'SF Pro Display', system-ui, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'SFNSMono', 'SF Mono', ui-monospace, monospace; }
+  </style>
+
+  <!-- Outer Obsidian Canvas -->
+  <rect x="0" y="0" width="1200" height="720" rx="22" fill="url(#ba2-bg)" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="0" y="0" width="1200" height="720" rx="22" fill="url(#ba2-grid)"/>
+  <rect x="0" y="0" width="1200" height="720" rx="22" fill="url(#ba2-crimson)"/>
+  <rect x="0" y="0" width="1200" height="720" rx="22" fill="url(#ba2-blue)"/>
+
+  <!-- Title -->
+  <text x="48" y="48" class="sans" font-size="22" font-weight="700" fill="#F8FAFC" letter-spacing="-0.02em">Single-Chat Context Collapse vs. God Mode Matryoshka Isolation</text>
+  <text x="48" y="72" class="sans" font-size="13" fill="#94A3B8">Depth progression from a saturated single thread into isolated hook-guarded rooms sharing a read-only contract.</text>
+
+  <!-- STAGE 1 (TOP DEPTH LAYER): SINGLE-CHAT COLLAPSE -->
+  <rect x="48" y="96" width="1104" height="226" rx="16" fill="#0E121C" fill-opacity="0.82" stroke="#7F1D1D" stroke-width="1.4"/>
+  <rect x="72" y="116" width="212" height="24" rx="5" fill="#450A0A" stroke="#EF4444" stroke-width="1"/>
+  <text x="84" y="132" class="mono" font-size="10.5" font-weight="600" fill="#FCA5A5">ACT 1 · SINGLE WINDOW COLLAPSE</text>
+  <text x="302" y="133" class="sans" font-size="15" font-weight="700" fill="#F8FAFC">One thread carries UI, API, SQL, and deploy logs until memory fractures</text>
+
+  <!-- 3 progression steps inside Stage 1 -->
+  <rect x="72" y="156" width="336" height="96" rx="10" fill="#080C12" stroke="#334155" stroke-width="1"/>
+  <text x="90" y="178" class="mono" font-size="11" font-weight="600" fill="#CBD5E1">TURNS 01-12  Mixed Workstreams</text>
+  <text x="90" y="199" class="sans" font-size="12" fill="#94A3B8">React components, FastAPI auth, and SQL</text>
+  <text x="90" y="216" class="sans" font-size="12" fill="#94A3B8">queries interleave in one linear log.</text>
+  <text x="90" y="238" class="mono" font-size="10.5" fill="#10B981">Memory: 62% -> climbing</text>
+
+  <rect x="432" y="156" width="336" height="96" rx="10" fill="#1A1114" stroke="#B45309" stroke-width="1.2"/>
+  <text x="450" y="178" class="mono" font-size="11" font-weight="600" fill="#FBBF24">TURN 21      Forced Compaction</text>
+  <text x="450" y="199" class="sans" font-size="12" fill="#E2E8F0">Context crosses 80%; auto-compaction</text>
+  <text x="450" y="216" class="sans" font-size="12" fill="#E2E8F0">drops earlier API rules and edge guards.</text>
+  <text x="450" y="238" class="mono" font-size="10.5" fill="#F59E0B">Memory: 88% · Compact 3/3</text>
+
+  <rect x="792" y="156" width="336" height="96" rx="10" fill="#260A0D" stroke="#EF4444" stroke-width="1.3"/>
+  <text x="810" y="178" class="mono" font-size="11" font-weight="600" fill="#FCA5A5">TURN 29      Silent Cross-Overwrite</text>
+  <text x="810" y="199" class="sans" font-size="12" fill="#FECACA">UI fix mutates API route; unguarded</text>
+  <text x="810" y="216" class="sans" font-size="12" fill="#FECACA">shell write reaches .env or package.json.</text>
+  <text x="810" y="238" class="mono" font-size="10.5" fill="#EF4444">Write Guard: NONE · Rollback: Manual</text>
+
+  <!-- Saturation Meter across Stage 1 -->
+  <rect x="72" y="268" width="1056" height="8" rx="4" fill="#1E293B"/>
+  <rect x="72" y="268" width="930" height="8" rx="4" fill="#EF4444"/>
+  <text x="72" y="296" class="mono" font-size="11" fill="#FCA5A5">TELEMETRY MEMORY: 62% -&gt; 79% -&gt; 88% [CRITICAL COLLAPSE]</text>
+  <text x="1128" y="296" text-anchor="end" class="mono" font-size="11" fill="#94A3B8">Prompt-only rules fail under token pressure</text>
+
+  <!-- CENTER SEAM: MATRYOSHKA TRANSITION -->
+  <line x1="600" y1="322" x2="600" y2="380" stroke="#0984E3" stroke-width="2" marker-end="url(#ba2-arrow)"/>
+  <rect x="372" y="336" width="456" height="32" rx="7" fill="#0C4A6E" stroke="#38BDF8" stroke-width="1.2"/>
+  <text x="600" y="356" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#E0F2FE">god_mode.py plan &amp;&amp; spawn  -&gt;  CONTRACT_app.md (READ-ONLY)</text>
+
+  <!-- STAGE 2 (FOREGROUND DEPTH LAYER): MATRYOSHKA ISOLATION -->
+  <rect x="48" y="388" width="1104" height="292" rx="16" fill="#0E121C" fill-opacity="0.88" stroke="#0984E3" stroke-width="1.5"/>
+  <rect x="72" y="408" width="246" height="24" rx="5" fill="#064E3B" stroke="#10B981" stroke-width="1"/>
+  <text x="84" y="424" class="mono" font-size="10.5" font-weight="600" fill="#A7F3D0">ACT 2-4 · MATRYOSHKA ISOLATION</text>
+  <text x="336" y="425" class="sans" font-size="15" font-weight="700" fill="#F8FAFC">One Conductor routes to isolated glass rooms with hook firewalls</text>
+
+  <!-- 4 Isolated Swimlanes -->
+  <rect x="72" y="448" width="252" height="148" rx="11" fill="#080C12" stroke="#2563EB" stroke-width="1.3"/>
+  <circle cx="92" cy="472" r="5" fill="#0984E3"/>
+  <text x="104" y="476" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">Conductor</text>
+  <text x="90" y="498" class="mono" font-size="10.5" fill="#38BDF8">[GM | app] Orchestrator</text>
+  <text x="90" y="520" class="sans" font-size="12" fill="#CBD5E1">Owns root manifests, .env*,</text>
+  <text x="90" y="537" class="sans" font-size="12" fill="#CBD5E1">CONTRACT_app.md, and final</text>
+  <text x="90" y="554" class="sans" font-size="12" fill="#CBD5E1">verify-integration commit gate.</text>
+  <text x="90" y="580" class="mono" font-size="10.5" fill="#10B981">Compact 0/3 · 18% · CALM</text>
+
+  <rect x="340" y="448" width="252" height="148" rx="11" fill="#080C12" stroke="#10B981" stroke-width="1.3"/>
+  <circle cx="360" cy="472" r="5" fill="#10B981"/>
+  <text x="372" y="476" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">Frontend Room</text>
+  <text x="358" y="498" class="mono" font-size="10.5" fill="#34D399">owned: src/ui/** · Pro</text>
+  <text x="358" y="520" class="sans" font-size="12" fill="#CBD5E1">Reads CONTRACT_app.md (RO).</text>
+  <text x="358" y="537" class="sans" font-size="12" fill="#CBD5E1">Attempts on .env or api/ fail</text>
+  <text x="358" y="554" class="sans" font-size="12" fill="#CBD5E1">instantly in PreToolUse (&lt;5ms).</text>
+  <text x="358" y="580" class="mono" font-size="10.5" fill="#10B981">Compact 0/3 · 14% · ISOLATED</text>
+
+  <rect x="608" y="448" width="252" height="148" rx="11" fill="#080C12" stroke="#10B981" stroke-width="1.3"/>
+  <circle cx="628" cy="472" r="5" fill="#10B981"/>
+  <text x="640" y="476" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">Backend Room</text>
+  <text x="626" y="498" class="mono" font-size="10.5" fill="#34D399">owned: api/** · Pro</text>
+  <text x="626" y="520" class="sans" font-size="12" fill="#CBD5E1">Builds API against shared schema.</text>
+  <text x="626" y="537" class="sans" font-size="12" fill="#CBD5E1">Rollover at 2/3 packs HANDOVER</text>
+  <text x="626" y="554" class="sans" font-size="12" fill="#CBD5E1">+ git diff into R2 seamlessly.</text>
+  <text x="626" y="580" class="mono" font-size="10.5" fill="#10B981">Compact 0/3 · 21% · ISOLATED</text>
+
+  <rect x="876" y="448" width="252" height="148" rx="11" fill="#080C12" stroke="#38BDF8" stroke-width="1.3"/>
+  <circle cx="896" cy="472" r="5" fill="#38BDF8"/>
+  <text x="908" y="476" class="sans" font-size="14" font-weight="700" fill="#F8FAFC">QA &amp; Local Vault</text>
+  <text x="894" y="498" class="mono" font-size="10.5" fill="#38BDF8">owned: tests/** · Flash</text>
+  <text x="894" y="520" class="sans" font-size="12" fill="#CBD5E1">Runs E2E with 600s lease lock.</text>
+  <text x="894" y="537" class="sans" font-size="12" fill="#CBD5E1">god-mode-local.json stays out</text>
+  <text x="894" y="554" class="sans" font-size="12" fill="#CBD5E1">of Git; security_audit passes.</text>
+  <text x="894" y="580" class="mono" font-size="10.5" fill="#38BDF8">Auto-archives on done</text>
+
+  <!-- Clean Footer Strip -->
+  <rect x="72" y="612" width="1056" height="48" rx="9" fill="#080C12" stroke="#1E293B" stroke-width="1"/>
+  <text x="92" y="641" class="mono" font-size="11.5" font-weight="600" fill="#10B981">PRETOOLUSE FIREWALL: decision="deny"</text>
+  <text x="414" y="641" class="sans" font-size="12.5" fill="#CBD5E1">Before a single unauthorized byte hits disk  ·  Zero-Leak upstream updates</text>
+  <text x="1108" y="641" text-anchor="end" class="mono" font-size="11" fill="#38BDF8">verify-integration -&gt; PASS</text>
+</svg>

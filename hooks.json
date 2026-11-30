@@ -1,0 +1,50 @@
+{
+  "god-mode-orchestrator": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 scripts/god_mode_hook.py --event SessionStart",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 scripts/god_mode_hook.py --event PreInvocation",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command|invoke_subagent|browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/god_mode_hook.py --event PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/god_mode_hook.py --event PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 scripts/god_mode_hook.py --event Stop",
+        "timeout": 8
+      }
+    ]
+  }
+}
