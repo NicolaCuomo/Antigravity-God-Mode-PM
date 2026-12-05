@@ -1,8 +1,8 @@
 {
   "name": "antigravity-god-mode-pm",
   "displayName": "Antigravity God Mode PM",
-  "version": "1.0.0",
-  "description": "Multi-chat orchestrator for Antigravity with Matrioska hierarchy, anti-collision hooks, cross-project bridging, context rollover, and a live status bar.",
+  "version": "1.4.0",
+  "description": "Multi-chat orchestrator for Antigravity with Matryoshka hierarchy, 3-level PreToolUse policy boundaries, compact sidebar titles, cross-project bridging, context rollover, and a live status bar.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Activate God Mode and split this feature into isolated frontend and backend chats with a shared API contract",
@@ -12,5 +12,6 @@
   "author": {
     "name": "Nicola Cuomo"
   },
-  "license": "MIT"
+  "repository": "https://github.com/NicolaCuomo/Antigravity-God-Mode-PM",
+  "license": "ELv2"
 }

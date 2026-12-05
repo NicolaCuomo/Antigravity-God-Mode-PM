@@ -17,7 +17,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "write_file|edit_file|run_command|invoke_subagent|browser_.*",
+        "matcher": "read_file|write_file|edit_file|run_command|invoke_subagent|browser_.*",
         "hooks": [
           {
             "type": "command",
@@ -29,7 +29,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "*",
+        "matcher": "write_file|edit_file|run_command|invoke_subagent|browser_.*",
         "hooks": [
           {
             "type": "command",

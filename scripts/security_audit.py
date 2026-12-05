@@ -7,6 +7,7 @@ tracked runtime/state artifacts, or user-supplied private terms.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,10 @@ _W_PREFIX = "C:" + "\\" + "U" + "sers\\"
 
 MACHINE_PATH_RX = re.compile(
     r"(?:" + re.escape(_U_PREFIX) + r"|" + re.escape(_H_PREFIX) + r"|" + re.escape(_W_PREFIX) + r")[A-Za-z0-9._-]+",
+    re.IGNORECASE,
+)
+_FULL_MACHINE_PATH_RX = re.compile(
+    r"(?:" + re.escape(_U_PREFIX) + r"|" + re.escape(_H_PREFIX) + r"|" + re.escape(_W_PREFIX) + r")[^\s\"'`,;)\]}]+",
     re.IGNORECASE,
 )
 EMAIL_RX = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -119,14 +124,124 @@ def load_extra_terms(cli_terms: list[str], terms_file: str | None) -> list[str]:
     return dedup
 
 
-def run_audit(repo_root: Path, extra_terms: list[str] | None = None) -> dict:
-    files, source_mode = list_target_files(repo_root)
-    findings: list[dict] = []
-    extra_rxs = [
+def _compile_extra_terms(extra_terms: list[str] | None) -> list[tuple[str, re.Pattern]]:
+    return [
         (term, re.compile(re.escape(term), re.IGNORECASE))
         for term in (extra_terms or [])
         if term
     ]
+
+
+def _scan_text_lines(source_label: str, content: str, extra_rxs: list[tuple[str, re.Pattern]]) -> list[dict]:
+    findings: list[dict] = []
+    for lineno, line in enumerate(content.splitlines(), start=1):
+        for m in MACHINE_PATH_RX.finditer(line):
+            findings.append({"file": source_label, "line": lineno, "rule": "machine_path", "match": m.group(0)})
+        for m in EMAIL_RX.finditer(line):
+            findings.append({"file": source_label, "line": lineno, "rule": "email_address", "match": m.group(0)})
+        for m in PHONE_RX.finditer(line):
+            findings.append({"file": source_label, "line": lineno, "rule": "phone_number", "match": m.group(0)})
+        for m in UUID_RX.finditer(line):
+            findings.append({"file": source_label, "line": lineno, "rule": "uuid_literal", "match": m.group(0)})
+        for rule_name, rx in SECRET_PATTERNS:
+            for m in rx.finditer(line):
+                findings.append({"file": source_label, "line": lineno, "rule": rule_name, "match": m.group(0)[:16] + "..."})
+        for term, rx in extra_rxs:
+            if rx.search(line):
+                findings.append({"file": source_label, "line": lineno, "rule": "extra_forbidden_term", "match": term})
+    return findings
+
+
+def audit_text(text: str, extra_terms: list[str] | None = None, source_label: str = "payload") -> dict:
+    """Audits an in-memory string against all Zero-Leak rules and extra forbidden terms."""
+    extra_rxs = _compile_extra_terms(extra_terms)
+    findings = _scan_text_lines(source_label, text or "", extra_rxs)
+    return {
+        "status": "PASS" if not findings else "FAIL",
+        "source": source_label,
+        "findings_count": len(findings),
+        "findings": findings,
+    }
+
+
+def sanitize_text(text: str, extra_terms: list[str] | None = None) -> tuple[str, list[str]]:
+    """Scrubs machine paths, emails, phones, literal UUIDs, secrets, and extra terms from text."""
+    if not text:
+        return text, []
+
+    cleaned = str(text)
+    redactions: set[str] = set()
+
+    home_dir = os.path.expanduser("~")
+    if home_dir and len(home_dir) > 1 and home_dir in cleaned:
+        cleaned = cleaned.replace(home_dir, "<REDACTED_PATH>")
+        redactions.add("machine_path")
+
+    for rx in (_FULL_MACHINE_PATH_RX, MACHINE_PATH_RX):
+        if rx.search(cleaned):
+            cleaned = rx.sub("<REDACTED_PATH>", cleaned)
+            redactions.add("machine_path")
+
+    if EMAIL_RX.search(cleaned):
+        cleaned = EMAIL_RX.sub("<REDACTED_EMAIL>", cleaned)
+        redactions.add("email_address")
+
+    if PHONE_RX.search(cleaned):
+        cleaned = PHONE_RX.sub("<REDACTED_PHONE>", cleaned)
+        redactions.add("phone_number")
+
+    def _replace_uuid(match: re.Match) -> str:
+        digest = hashlib.sha256(match.group(0).lower().encode("utf-8")).hexdigest()[:8]
+        redactions.add("uuid_literal")
+        return f"<UUID_{digest}>"
+
+    cleaned = UUID_RX.sub(_replace_uuid, cleaned)
+
+    for rule_name, rx in SECRET_PATTERNS:
+        if rx.search(cleaned):
+            cleaned = rx.sub("<REDACTED_SECRET>", cleaned)
+            redactions.add(rule_name)
+
+    for _term, rx in _compile_extra_terms(extra_terms):
+        if rx.search(cleaned):
+            cleaned = rx.sub("<REDACTED_TERM>", cleaned)
+            redactions.add("extra_forbidden_term")
+
+    return cleaned, sorted(redactions)
+
+
+def sanitize_structure(obj, extra_terms: list[str] | None = None):
+    """Recursively applies sanitize_text to every string inside nested dicts, lists, and tuples."""
+    if isinstance(obj, str):
+        return sanitize_text(obj, extra_terms=extra_terms)
+    if isinstance(obj, list):
+        all_redactions: set[str] = set()
+        out_list = []
+        for item in obj:
+            cleaned_item, r = sanitize_structure(item, extra_terms=extra_terms)
+            out_list.append(cleaned_item)
+            all_redactions.update(r)
+        return out_list, sorted(all_redactions)
+    if isinstance(obj, tuple):
+        cleaned_list, r = sanitize_structure(list(obj), extra_terms=extra_terms)
+        return cleaned_list, r
+    if isinstance(obj, dict):
+        all_redactions = set()
+        out_dict = {}
+        for k, v in obj.items():
+            cleaned_k, rk = sanitize_text(str(k), extra_terms=extra_terms) if isinstance(k, str) else (k, [])
+            cleaned_v, rv = sanitize_structure(v, extra_terms=extra_terms)
+            out_dict[cleaned_k] = cleaned_v
+            all_redactions.update(rk)
+            all_redactions.update(rv)
+        return out_dict, sorted(all_redactions)
+    return obj, []
+
+
+def run_audit(repo_root: Path, extra_terms: list[str] | None = None) -> dict:
+    files, source_mode = list_target_files(repo_root)
+    findings: list[dict] = []
+    extra_rxs = _compile_extra_terms(extra_terms)
 
     for fpath in files:
         try:
@@ -145,21 +260,7 @@ def run_audit(repo_root: Path, extra_terms: list[str] | None = None) -> dict:
         except UnicodeDecodeError:
             continue
 
-        for lineno, line in enumerate(content.splitlines(), start=1):
-            for m in MACHINE_PATH_RX.finditer(line):
-                findings.append({"file": rel, "line": lineno, "rule": "machine_path", "match": m.group(0)})
-            for m in EMAIL_RX.finditer(line):
-                findings.append({"file": rel, "line": lineno, "rule": "email_address", "match": m.group(0)})
-            for m in PHONE_RX.finditer(line):
-                findings.append({"file": rel, "line": lineno, "rule": "phone_number", "match": m.group(0)})
-            for m in UUID_RX.finditer(line):
-                findings.append({"file": rel, "line": lineno, "rule": "uuid_literal", "match": m.group(0)})
-            for rule_name, rx in SECRET_PATTERNS:
-                for m in rx.finditer(line):
-                    findings.append({"file": rel, "line": lineno, "rule": rule_name, "match": m.group(0)[:16] + "..."})
-            for term, rx in extra_rxs:
-                if rx.search(line):
-                    findings.append({"file": rel, "line": lineno, "rule": "extra_forbidden_term", "match": term})
+        findings.extend(_scan_text_lines(rel, content, extra_rxs))
 
     return {
         "status": "PASS" if not findings else "FAIL",

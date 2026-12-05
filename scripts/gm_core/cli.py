@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Command-line parser and graceful entrypoint for Antigravity God Mode PM."""
+
+import argparse
+import json
+import sys
+
+from gm_core import adapters
+from gm_core import config as cfg
+from gm_core import deploy
+from gm_core import feedback
+from gm_core import orchestrator_ops as ops
+from gm_core import orchestrator_planning as planning
+from gm_core import orchestrator_tools as tools
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Antigravity God Mode PM Orchestrator CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize primary Orchestrator and Matrioska registry")
+    p_init.add_argument("--state-dir", required=True)
+    p_init.add_argument("--project-title", required=True)
+    p_init.add_argument("--project-tag", default=None, help="Short stable project tag (e.g., DemoApp)")
+    p_init.add_argument("--project-type", default="auto", help="Project type (software_product, client_delivery, marketing_campaign, internal_ops, auto)")
+    p_init.add_argument("--topic", default=None, help="Initial Orchestrator topic")
+    p_init.add_argument("--orchestrator-id", default=None)
+    p_init.add_argument("--project-id", default=None)
+    p_init.add_argument("--workspace", default=None)
+    p_init.add_argument("--soft-compacts", type=int, default=2)
+    p_init.add_argument("--max-compacts", type=int, default=3)
+
+    p_env_init = sub.add_parser("env-init", help="Configure isolated Dev / Staging / Production environments and prod_paths lock")
+    p_env_init.add_argument("--state-dir", required=True)
+    p_env_init.add_argument("--mode", choices=["2-tier", "3-tier"], default="3-tier")
+    p_env_init.add_argument("--dev-path", default=None)
+    p_env_init.add_argument("--staging-path", default=None)
+    p_env_init.add_argument("--prod-paths", action="append", nargs="+", default=[], help="Protected production directory path (repeatable)")
+    p_env_init.add_argument("--dev-branch", default=None)
+    p_env_init.add_argument("--staging-branch", default=None)
+    p_env_init.add_argument("--create-worktrees", action="store_true", help="Create clean Git worktrees for Dev and Staging when repo is Git")
+    p_env_init.add_argument("--dry-run", action="store_true", help="Preview environment configuration without writing disk changes (default)")
+    p_env_init.add_argument("--apply", action="store_true", help="Save configuration, arm prod_paths lock, and optionally create Git worktrees")
+    p_env_init.add_argument("--migrate-schema", action="store_true", help="Upgrade a legacy tree to schema_version 1.2.0")
+    p_env_init.add_argument("--json", action="store_true")
+
+    p_env_st = sub.add_parser("env-status", help="Inspect Git state, prod_paths lock integrity, staging verdict, and snapshots")
+    p_env_st.add_argument("--state-dir", required=True)
+    p_env_st.add_argument("--json", action="store_true")
+
+    p_promote = sub.add_parser("promote", help="Controlled promotion from Staging/Dev into protected target (defaults to safe dry-run)")
+    p_promote.add_argument("--source", required=True)
+    p_promote.add_argument("--target", required=True)
+    p_promote.add_argument("--version", required=True)
+    p_promote.add_argument("--note", default="")
+    p_promote.add_argument("--test-cmd", default=None)
+    p_promote.add_argument("--audit-cmd", default=None)
+    p_promote.add_argument("--files-manifest", default=None)
+    p_promote.add_argument("--state-dir", default=None)
+    p_promote.add_argument("--dry-run", action="store_true", help="Preview promotion plan and run gates without modifying target (default)")
+    p_promote.add_argument("--apply", action="store_true", help="Create pre_promote snapshot, copy files atomically, verify SHA256, and log release")
+    p_promote.add_argument("--json", action="store_true")
+
+    p_plan = sub.add_parser("plan", help="Validate spec, generate shared API contract and handovers")
+    p_plan.add_argument("--state-dir", required=True)
+    p_plan.add_argument("--spec", required=True)
+
+    p_spawn = sub.add_parser("spawn", help="Create and link child Antigravity chats for planned workstreams")
+    p_spawn.add_argument("--state-dir", required=True)
+    p_spawn.add_argument("--workstream", "--cantiere", dest="workstream", default=None, help="Target workstream slug to spawn (legacy alias: --cantiere)")
+
+    p_child = sub.add_parser("spawn-child", help="Spawn a child or grandchild chat inside an existing Matrioska tree")
+    p_child.add_argument("--parent", default=None)
+    p_child.add_argument("--title", required=True)
+    p_child.add_argument("--domain", default="custom")
+    p_child.add_argument("--slug", default=None)
+    p_child.add_argument("--model", default="auto")
+    p_child.add_argument("--owned-paths", nargs="*", default=[])
+    p_child.add_argument("--read-paths", nargs="*", default=[])
+    p_child.add_argument("--skills", nargs="*", default=[])
+    p_child.add_argument("--first-step", default="")
+    p_child.add_argument("--notes", default="")
+    p_child.add_argument("--target-project-id", default=None)
+    p_child.add_argument("--target-workspace", default=None)
+    p_child.add_argument("--force", action="store_true")
+
+    p_check = sub.add_parser("check", help="Check context memory and compaction counts across trees")
+    p_check.add_argument("--state-dir", default=None)
+    p_check.add_argument("--chat-id", default=None)
+    p_check.add_argument("--all", action="store_true")
+    p_check.add_argument("--include-closed", action="store_true")
+    p_check.add_argument("--include-done", action="store_true")
+    p_check.add_argument("--include-self", dest="include_self", action="store_true", default=True)
+    p_check.add_argument("--exclude-self", dest="include_self", action="store_false")
+    p_check.add_argument("--live-titles", action="store_true")
+    p_check.add_argument("--live-api", action="store_true")
+    p_check.add_argument("--json", action="store_true")
+
+    p_links = sub.add_parser("active-links", help="List active chats as native [Title](conversation://<id>) links with 4 minimal status emojis")
+    p_links.add_argument("--state-dir", default=None)
+    p_links.add_argument("--chat-id", default=None)
+    p_links.add_argument("--all", action="store_true")
+    p_links.add_argument("--include-closed", action="store_true")
+    p_links.add_argument("--include-done", action="store_true")
+    p_links.add_argument("--include-self", action="store_true")
+    p_links.add_argument("--live-titles", action="store_true")
+    p_links.add_argument("--live-api", action="store_true")
+    p_links.add_argument("--json", action="store_true")
+
+    p_roll = sub.add_parser("rollover", help="Automated chat rollover with handover verification and Git snapshot")
+    p_roll.add_argument("--state-dir", required=True)
+    p_roll.add_argument("--workstream", "--cantiere", dest="workstream", default=None, help="Target workstream slug to roll over (legacy alias: --cantiere)")
+    p_roll.add_argument("--self", dest="use_self", action="store_true")
+    p_roll.add_argument("--align-project", action="store_true", help="Re-align workstream projectId to the Orchestrator's live projectId")
+    p_roll.add_argument("--reason", default="")
+
+    p_route = sub.add_parser("route", help="Route an off-topic request with circuit breaker hop_count")
+    p_route.add_argument("--chat-id", default=None)
+    p_route.add_argument("--project-id", default=None)
+    p_route.add_argument("--topic", required=True)
+    p_route.add_argument("--hop-count", type=int, default=0)
+    p_route.add_argument("--send-bridge", action="store_true")
+
+    p_done = sub.add_parser("done", help="Mark a chat done (closes tree if active Orchestrator, archives if child)")
+    p_done.add_argument("--chat-id", default=None)
+    p_done.add_argument("--summary", default="Completed")
+    p_done.add_argument("--no-archive", dest="archive", action="store_false")
+    p_done.add_argument("--force", action="store_true", help="Allow closing even if WAITING_HUMAN chats exist")
+
+    p_close = sub.add_parser("close-tree", help="Close a Matrioska tree and optionally archive immediately")
+    p_close.add_argument("--root-id", required=True)
+    p_close.add_argument("--archive-now", action="store_true")
+    p_close.add_argument("--force", action="store_true", help="Also mark WAITING_HUMAN nodes DONE during closure")
+
+    p_gc = sub.add_parser("gc", help="Archive CLOSED trees older than threshold")
+    p_gc.add_argument("--max-age-hours", type=float, default=24.0)
+
+    p_vi = sub.add_parser("verify-integration", help="Record unified build/test pass on Orchestrator before commit/deploy")
+    p_vi.add_argument("--root-id", default=None)
+    p_vi.add_argument("--chat-id", default=None)
+    p_vi.add_argument("--command", default=None)
+    p_vi.add_argument("--note", default="")
+    p_vi.add_argument("--allow-pending", action="store_true")
+
+    p_alert = sub.add_parser("alert", help="Flag human intervention needed and send native notification (sandbox-safe spool fallback)")
+    p_alert.add_argument("--chat-id", default=None)
+    p_alert.add_argument("--code", default="ACTION_REQUIRED")
+    p_alert.add_argument("--reason", required=True)
+    p_alert.add_argument("--no-notify", action="store_true")
+
+    p_ack = sub.add_parser("ack", help="Acknowledge and clear a WAITING_HUMAN alert")
+    p_ack.add_argument("--chat-id", default=None)
+
+    p_bsend = sub.add_parser("bridge-send", help="Send a cross-project disk bridge message with hop_count (sandbox-safe spool fallback)")
+    p_bsend.add_argument("--from", dest="from_chat", default=None)
+    p_bsend.add_argument("--to", dest="to_chat", required=True)
+    p_bsend.add_argument("--kind", default="REPORT")
+    p_bsend.add_argument("--summary", required=True)
+    p_bsend.add_argument("--hop-count", type=int, default=0)
+    p_bsend.add_argument("--artifact", dest="artifacts", action="append", default=[])
+    p_bsend.add_argument("--notify", action="store_true", help="Send a desktop notification when manual wakeup is required")
+
+    p_bread = sub.add_parser("bridge-read", help="Read and consume pending cross-project bridge messages")
+    p_bread.add_argument("--chat-id", default=None)
+
+    sub.add_parser("discover-projects", help="Discover active projectId mappings via ListConversations")
+
+    p_lock = sub.add_parser("lock", help="Manage exclusive resource lease locks with TTL")
+    p_lock.add_argument("--action", choices=["acquire", "release", "status"], required=True)
+    p_lock.add_argument("--resource", default="browser")
+    p_lock.add_argument("--root-id", default=None)
+    p_lock.add_argument("--chat-id", default=None)
+    p_lock.add_argument("--ttl", type=int, default=cfg.DEFAULT_LOCK_TTL_SECONDS)
+
+    p_funlock = sub.add_parser("force-unlock", help="Force-release a stuck or orphaned resource lock")
+    p_funlock.add_argument("--resource", required=True)
+    p_funlock.add_argument("--root-id", default=None)
+    p_funlock.add_argument("--chat-id", default=None)
+
+    p_snap = sub.add_parser("snapshot", help="Save a SHA256-verified snapshot of the plugin/skill without touching runtime/")
+    p_snap.add_argument("--version", required=True, help="Version label (e.g. v1.2.0)")
+    p_snap.add_argument("--note", default="", help="Short description of the snapshot")
+    p_snap.add_argument("--source-dir", default=None)
+    p_snap.add_argument("--snapshots-dir", default=None)
+    p_snap.add_argument("--target-dir", default=None)
+
+    p_lsnap = sub.add_parser("list-snapshots", help="List available versioned snapshots")
+    p_lsnap.add_argument("--snapshots-dir", default=None)
+    p_lsnap.add_argument("--json", action="store_true")
+
+    p_rb = sub.add_parser("rollback", help="Verify and restore a SHA256 snapshot (defaults to safe dry-run)")
+    p_rb.add_argument("--version", required=True, help="Version or snapshot_id to restore")
+    p_rb.add_argument("--apply", action="store_true", help="Apply restore (creates an automatic pre-rollback safety snapshot first)")
+    p_rb.add_argument("--snapshots-dir", default=None)
+    p_rb.add_argument("--target-dir", default=None)
+
+    p_doc = sub.add_parser("doctor", help="Verify environment, hooks, registry integrity, workspace path, and validated access")
+    p_doc.add_argument("--workspace", default=None, help="Workspace path to verify (defaults to current working directory)")
+    p_doc.add_argument("--access", action="store_true", help="Include validated access traffic-light & MCP server names")
+    p_doc.add_argument("--repair", action="store_true", help="Back up and reset registry.json if corrupted")
+    p_doc.add_argument("--mcp-config", default=None, help="Optional mcp_config.json path override")
+    p_doc.add_argument("--json", action="store_true")
+
+    p_accrec = sub.add_parser("access-record", help="Record validated service login state (zero passwords/cookies)")
+    p_accrec.add_argument("--service", required=True, help="Service name (e.g. heygen, google_flow, gmail)")
+    p_accrec.add_argument("--status", choices=["OK", "LOGIN_REQUIRED", "LOGIN_RICHIESTO"], required=True)
+    p_accrec.add_argument("--account", default="", help="Non-sensitive account/profile label")
+    p_accrec.add_argument("--category", choices=["browser", "mcp", "cli", "plugin"], default="browser")
+    p_accrec.add_argument("--note", default="")
+    p_accrec.add_argument("--json", action="store_true")
+
+    p_accst = sub.add_parser("access-status", help="Show validated service access semaphore and configured MCP servers")
+    p_accst.add_argument("--mcp-config", default=None)
+    p_accst.add_argument("--json", action="store_true")
+
+    p_boot = sub.add_parser("bootstrap", help="Auto-detect project structure and generate spec.json (dry-run default)")
+    p_boot.add_argument("--workspace", default=None, help="Target workspace folder (defaults to cwd)")
+    p_boot.add_argument("--project-title", default=None)
+    p_boot.add_argument("--project-type", default=None)
+    p_boot.add_argument("--out", default=None, help="Output spec.json path when using --apply")
+    p_boot.add_argument("--state-dir", default=None, help="State directory when using --apply")
+    p_boot.add_argument("--orchestrator-id", default=None)
+    p_boot.add_argument("--dry-run", action="store_true", help="Preview detected spec without writing disk (default)")
+    p_boot.add_argument("--apply", action="store_true", help="Write spec.json and run init/plan when inside Antigravity")
+    p_boot.add_argument("--json", action="store_true")
+
+    sub.add_parser("config-info", help="Print resolved runtime paths, local overrides, and valid domains")
+
+    p_setup = sub.add_parser("setup-local", help="Configure local departments, language, and status-bar project preset without manual JSON edits")
+    p_setup.add_argument("--preset", choices=["software", "creative", "marketing", "research"], default=None)
+    p_setup.add_argument("--project-type", choices=["programmazione", "grafica", "documentazione", "ricerca"], default=None)
+    p_setup.add_argument("--lang", choices=["en", "it"], default=None)
+    p_setup.add_argument("--brand-title", default=None)
+    p_setup.add_argument("--custom-box", action="append", default=[], help="Override status box title as key=Title (e.g. locale=1. Studio)")
+    p_setup.add_argument("--out", default=None, help="Output local config JSON path (defaults to GOD_MODE_LOCAL_CONFIG)")
+    p_setup.add_argument("--non-interactive", action="store_true")
+    p_setup.add_argument("--json", action="store_true")
+
+    p_fblog = sub.add_parser("feedback-log", help="Save an anonymized local feedback & diagnostic bundle")
+    p_fblog.add_argument("--category", choices=["ux", "status", "routing", "domains"], default="ux")
+    p_fblog.add_argument("--summary", required=True, help="Concise description of observed vs expected behavior")
+    p_fblog.add_argument("--chat-id", default=None, help="Optional chat_id to include anonymized run_state/dormancy diagnostics")
+    p_fblog.add_argument("--extra-term", action="append", default=[], help="Additional private term to redact and block")
+    p_fblog.add_argument("--json", action="store_true")
+
+    p_fbexp = sub.add_parser("feedback-export", help="Audit an anonymized feedback bundle and generate a pre-filled GitHub Issue URL (dry-run default)")
+    p_fbexp.add_argument("--file", default=None, help="Path to a specific feedback_*.json file")
+    p_fbexp.add_argument("--latest", action="store_true", help="Use the most recent local feedback bundle (default when --file is omitted)")
+    p_fbexp.add_argument("--repo-url", default=None, help="Target GitHub repository URL or owner/repo")
+    p_fbexp.add_argument("--extra-term", action="append", default=[], help="Additional private term to forbid during audit")
+    p_fbexp.add_argument("--dry-run", action="store_true", help="Preview pre-filled GitHub Issue URL without sending (default)")
+    p_fbexp.add_argument("--send", action="store_true", help="Create issue via GitHub CLI ('gh issue create') when paired with --confirm-send")
+    p_fbexp.add_argument("--confirm-send", action="store_true", help="Explicit confirmation required to execute --send")
+    p_fbexp.add_argument("--json", action="store_true")
+
+    p_dis = sub.add_parser("disable", help="Activate immediate global hook kill switch")
+    p_dis.add_argument("--reason", default="")
+    sub.add_parser("enable", help="Deactivate global hook kill switch")
+
+    return p
+
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    dispatch = {
+        "init": planning.cmd_init,
+        "env-init": deploy.cmd_env_init,
+        "env-status": deploy.cmd_env_status,
+        "promote": deploy.cmd_promote,
+        "plan": planning.cmd_plan,
+        "spawn": planning.cmd_spawn,
+        "spawn-child": planning.cmd_spawn_child,
+        "check": ops.cmd_check,
+        "active-links": tools.cmd_active_links,
+        "rollover": ops.cmd_rollover,
+        "route": ops.cmd_route,
+        "done": ops.cmd_done,
+        "close-tree": ops.cmd_close_tree,
+        "gc": ops.cmd_gc,
+        "verify-integration": ops.cmd_verify_integration,
+        "alert": tools.cmd_alert,
+        "ack": tools.cmd_ack,
+        "bridge-send": tools.cmd_bridge_send,
+        "bridge-read": tools.cmd_bridge_read,
+        "discover-projects": tools.cmd_discover_projects,
+        "lock": tools.cmd_lock,
+        "force-unlock": tools.cmd_force_unlock,
+        "snapshot": deploy.cmd_snapshot,
+        "list-snapshots": deploy.cmd_list_snapshots,
+        "rollback": deploy.cmd_rollback,
+        "doctor": tools.cmd_doctor,
+        "access-record": tools.cmd_access_record,
+        "access-status": tools.cmd_access_status,
+        "bootstrap": tools.cmd_bootstrap,
+        "config-info": tools.cmd_config_info,
+        "setup-local": tools.cmd_setup_local,
+        "feedback-log": feedback.cmd_feedback_log,
+        "feedback-export": feedback.cmd_feedback_export,
+        "disable": tools.cmd_disable,
+        "enable": tools.cmd_enable,
+    }
+    handler = dispatch.get(args.cmd)
+    if handler is None:
+        raise ValueError(f"Unknown command: {args.cmd}")
+    try:
+        return handler(args)
+    except (adapters.ExternalTerminalError, ValueError, FileNotFoundError, RuntimeError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "ERROR", "error": str(exc)}, ensure_ascii=False))
+        else:
+            lines = [ln.strip() for ln in str(exc).splitlines() if ln.strip()][:2]
+            for ln in lines or [str(exc)]:
+                print(ln, file=sys.stderr)
+        return 1
+

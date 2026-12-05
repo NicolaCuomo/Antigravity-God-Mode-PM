@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "dev/**"
+      - "staging/**"
+      - "release/**"
+  pull_request:
+
+jobs:
+  test-and-audit:
+    name: Test Suite & Zero-Leak Audit (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax check all Python files
+        shell: bash
+        run: |
+          python -B -m py_compile scripts/*.py scripts/gm_core/*.py tests/*.py
+
+      - name: Run unit and E2E test suite
+        env:
+          GOD_MODE_NOTIFY_BACKEND: noop
+        run: |
+          python -B -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run Zero-Leak security audit
+        run: |
+          python -B scripts/security_audit.py --json

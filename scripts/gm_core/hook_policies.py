@@ -1,0 +1,844 @@
+#!/usr/bin/env python3
+"""Lifecycle hook handlers (SessionStart, PreInvocation, PreToolUse 3-level, PostToolUse, Stop)."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import traceback
+
+from gm_core import hook_shell as hs
+from gm_core.hook_shell import (
+    REGIA_COMMIT_DEPLOY_RX,
+    SAFE_READONLY_CMD_RX,
+    FORBIDDEN_CHILD_GIT_DEPLOY_RX,
+)
+
+SCRIPT_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_LOCAL_CONFIG_PATH = os.path.expanduser("~/.gemini/config/god-mode-local.json")
+DEFAULT_RUNTIME_DIR = os.path.expanduser("~/.gemini/god-mode/runtime")
+STATUS_BAR_SCRIPT = SCRIPT_DIR / "update_status_bar.py"
+
+
+def _hook_path(attr: str, default_val: str) -> str:
+    hm = sys.modules.get("god_mode_hook")
+    if hm is not None and attr in hm.__dict__:
+        return str(hm.__dict__[attr])
+    return default_val
+
+
+def _resolve_fast_runtime_dir_init() -> str:
+    env_rt = os.environ.get("GOD_MODE_RUNTIME_DIR", "").strip()
+    if env_rt:
+        return os.path.abspath(os.path.expanduser(env_rt))
+    cfg_path = os.environ.get("GOD_MODE_LOCAL_CONFIG", "").strip()
+    candidates = [os.path.expanduser(cfg_path)] if cfg_path else [
+        DEFAULT_LOCAL_CONFIG_PATH,
+        os.path.join(str(SCRIPT_DIR.parent), "god-mode-local.json"),
+    ]
+    for cfg_file in candidates:
+        if cfg_file:
+            try:
+                if os.path.isfile(cfg_file):
+                    with open(cfg_file, "r", encoding="utf-8") as fp:
+                        cfg = json.load(fp)
+                    if isinstance(cfg, dict) and str(cfg.get("runtime_dir") or "").strip():
+                        return os.path.abspath(os.path.expanduser(str(cfg["runtime_dir"])))
+            except Exception:
+                continue
+    plugin_rt = os.path.join(str(SCRIPT_DIR.parent), "runtime")
+    if os.path.isfile(os.path.join(plugin_rt, "registry.json")) and not os.path.isfile(
+        os.path.join(DEFAULT_RUNTIME_DIR, "registry.json")
+    ):
+        return os.path.abspath(plugin_rt)
+    return os.path.abspath(DEFAULT_RUNTIME_DIR)
+
+
+RUNTIME_DIR = _resolve_fast_runtime_dir_init()
+REGISTRY_PATH = os.path.join(RUNTIME_DIR, "registry.json")
+DISABLED_SENTINEL = os.path.join(RUNTIME_DIR, "DISABLED")
+HOOK_ERRORS_LOG = os.path.join(RUNTIME_DIR, "hook_errors.log")
+BRIDGE_FALLBACK_INBOX_DIR = os.path.abspath(
+    os.path.expanduser(os.environ.get("GOD_MODE_BRIDGE_FALLBACK_DIR", "").strip())
+) if os.environ.get("GOD_MODE_BRIDGE_FALLBACK_DIR", "").strip() else os.path.join(
+    tempfile.gettempdir(),
+    f"antigravity_god_mode_bridge_{os.getuid() if hasattr(os, 'getuid') else 'user'}",
+    "inbox",
+)
+ALERT_FALLBACK_SPOOL_DIR = os.path.abspath(
+    os.path.expanduser(os.environ.get("GOD_MODE_ALERT_FALLBACK_DIR", "").strip())
+) if os.environ.get("GOD_MODE_ALERT_FALLBACK_DIR", "").strip() else os.path.join(
+    tempfile.gettempdir(),
+    f"antigravity_god_mode_alerts_{os.getuid() if hasattr(os, 'getuid') else 'user'}",
+)
+_REG_LIB = None
+_COMPUTE_METRICS = None
+
+
+def _resolve_fast_runtime_dir() -> str:
+    env_rt = os.environ.get("GOD_MODE_RUNTIME_DIR", "").strip()
+    if env_rt:
+        return os.path.abspath(os.path.expanduser(env_rt))
+    hm = sys.modules.get("god_mode_hook")
+    eff_default_local = str(hm.__dict__.get("DEFAULT_LOCAL_CONFIG_PATH", DEFAULT_LOCAL_CONFIG_PATH)) if hm else DEFAULT_LOCAL_CONFIG_PATH
+    eff_script_dir = Path(hm.__dict__.get("SCRIPT_DIR", SCRIPT_DIR)) if hm else SCRIPT_DIR
+    cfg_path = os.environ.get("GOD_MODE_LOCAL_CONFIG", "").strip()
+    candidates = [os.path.expanduser(cfg_path)] if cfg_path else [
+        eff_default_local,
+        os.path.join(str(eff_script_dir.parent), "god-mode-local.json"),
+    ]
+    for cfg_file in candidates:
+        if cfg_file:
+            try:
+                if os.path.isfile(cfg_file):
+                    with open(cfg_file, "r", encoding="utf-8") as fp:
+                        cfg = json.load(fp)
+                    if isinstance(cfg, dict) and str(cfg.get("runtime_dir") or "").strip():
+                        return os.path.abspath(os.path.expanduser(str(cfg["runtime_dir"])))
+            except Exception:
+                continue
+    plugin_rt = os.path.join(str(eff_script_dir.parent), "runtime")
+    if os.path.isfile(os.path.join(plugin_rt, "registry.json")) and not os.path.isfile(
+        os.path.join(DEFAULT_RUNTIME_DIR, "registry.json")
+    ):
+        return os.path.abspath(plugin_rt)
+    return os.path.abspath(DEFAULT_RUNTIME_DIR)
+
+
+
+def _has_spooled_alerts_fast() -> bool:
+    if not _hook_path("ALERT_FALLBACK_SPOOL_DIR", ALERT_FALLBACK_SPOOL_DIR) or not os.path.isdir(_hook_path("ALERT_FALLBACK_SPOOL_DIR", ALERT_FALLBACK_SPOOL_DIR)):
+        return False
+    try:
+        with os.scandir(_hook_path("ALERT_FALLBACK_SPOOL_DIR", ALERT_FALLBACK_SPOOL_DIR)) as it:
+            return any(
+                entry.is_file() and entry.name.endswith(".json") and not entry.name.endswith(".tmp")
+                for entry in it
+            )
+    except OSError:
+        return False
+
+
+
+def _get_reg_lib():
+    global _REG_LIB
+    if _REG_LIB is None:
+        if str(SCRIPT_DIR) not in sys.path:
+            sys.path.insert(0, str(SCRIPT_DIR))
+        import god_mode_registry as reg_lib  # noqa: E402
+        _REG_LIB = reg_lib
+    return _REG_LIB
+
+
+
+def _get_compute_metrics():
+    global _COMPUTE_METRICS
+    if _COMPUTE_METRICS is None:
+        import importlib.util
+        try:
+            spec = importlib.util.spec_from_file_location("vibe_status_bar", str(STATUS_BAR_SCRIPT))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _COMPUTE_METRICS = mod.compute_memory_metrics
+        except Exception:
+            _COMPUTE_METRICS = False
+    return _COMPUTE_METRICS if callable(_COMPUTE_METRICS) else None
+
+
+
+def _is_disabled_fast() -> bool:
+    if os.environ.get("GOD_MODE_DISABLED", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return os.path.exists(_hook_path("DISABLED_SENTINEL", DISABLED_SENTINEL))
+
+
+
+def _log_hook_error(event: str, exc: BaseException) -> None:
+    try:
+        os.makedirs(_hook_path("RUNTIME_DIR", RUNTIME_DIR), exist_ok=True)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        tb = traceback.format_exc().strip().replace("\n", " | ")
+        with open(_hook_path("HOOK_ERRORS_LOG", HOOK_ERRORS_LOG), "a", encoding="utf-8") as fp:
+            fp.write(f"[{ts}] event={event} error={type(exc).__name__}: {exc} | {tb[:600]}\n")
+    except Exception:
+        pass
+
+
+
+def _read_stdin_json() -> dict:
+    try:
+        raw = sys.stdin.read()
+        if not raw.strip():
+            return {}
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+
+def _fast_load_registry_if_member(chat_id: str) -> dict | None:
+    """Returns registry dict only if chat_id is registered; otherwise None in <2ms."""
+    if not chat_id or not os.path.exists(_hook_path("REGISTRY_PATH", REGISTRY_PATH)):
+        return None
+    try:
+        with open(_hook_path("REGISTRY_PATH", REGISTRY_PATH), "r", encoding="utf-8") as fp:
+            raw = fp.read()
+        if chat_id not in raw:
+            return None
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return None
+        if chat_id not in (data.get("nodes") or {}):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+
+def _sync_own_metrics(chat_id: str, transcript_path: str | None, model_name: str | None) -> dict | None:
+    reg_lib = _get_reg_lib()
+    compute_fn = _get_compute_metrics()
+    metrics = {}
+    if compute_fn and transcript_path and os.path.exists(transcript_path):
+        try:
+            metrics = compute_fn(
+                transcript_path,
+                reg_lib.COMPACTION_THRESHOLD,
+                system_estimate=reg_lib.SYSTEM_PROMPT_ESTIMATE,
+            )
+        except Exception:
+            metrics = {}
+
+    detected_model = reg_lib.detect_chat_model_from_transcript(chat_id, transcript_path=transcript_path) or model_name
+    env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+    cur_ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+
+    def _mutate(cur: dict) -> dict:
+        node = (cur.get("nodes") or {}).get(chat_id)
+        if not node:
+            return cur
+        if metrics:
+            node["compactions"] = int(metrics.get("compactions") or 0)
+            node["memory_pct"] = metrics.get("pct")
+            node["active_tokens"] = metrics.get("active_tokens")
+        if detected_model and detected_model.lower() != "auto":
+            node["model"] = detected_model
+        if cur_ls:
+            node["ls_address"] = cur_ls
+        node["dormant_after_restart"] = False
+        if node.get("dormant_reason") == "dormant_after_restart":
+            node.pop("dormant_reason", None)
+        if env_pid and node.get("project_id") != env_pid:
+            node["project_id"] = env_pid
+            if node.get("role") in ("regia", "orchestrator"):
+                t_cur = (cur.get("trees") or {}).get(node.get("root_chat_id") or chat_id)
+                if t_cur:
+                    t_cur["project_id"] = env_pid
+        node["updated_at"] = reg_lib.now_iso()
+        return cur
+
+    updated = reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _mutate)
+    return (updated.get("nodes") or {}).get(chat_id)
+
+
+
+def _format_bridge_injection(messages: list[dict]) -> str:
+    lines = ["[God Mode Cross-Project Bridge] Messages received for this chat:"]
+    for m in messages:
+        lines.append(f"- ({m.get('kind', 'MSG')}) from `{m.get('from_chat_id', '?')}`: {m.get('summary', '')}")
+        for ap in m.get("artifact_paths") or []:
+            lines.append(f"  Artifact: {ap}")
+    return "\n".join(lines)
+
+
+
+def handle_session_start(payload: dict) -> dict:
+    chat_id = str(payload.get("conversationId") or "").strip()
+    ws_paths = [str(p) for p in (payload.get("workspacePaths") or []) if p]
+    if not ws_paths and payload.get("cwd"):
+        ws_paths = [str(payload["cwd"])]
+    proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+
+    reg_lib = _get_reg_lib()
+    if proj_id and ws_paths:
+        reg_lib.register_project_workspace(ws_paths, proj_id)
+
+    try:
+        reg_lib.drain_spooled_alerts()
+    except Exception:
+        pass
+
+    try:
+        reg_lib.sync_server_session_restart()
+    except Exception:
+        pass
+
+    try:
+        reg_lib.gc_closed_trees()
+    except Exception:
+        pass
+
+    if not chat_id:
+        return {}
+    has_inbox = any(os.path.isdir(d) for d in reg_lib.get_bridge_inbox_dirs(chat_id))
+    if not has_inbox:
+        return {}
+
+    msgs = reg_lib.pop_unread_bridge_messages(chat_id)
+    if not msgs:
+        return {}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": _format_bridge_injection(msgs)}}]}
+
+
+
+def handle_pre_invocation(payload: dict) -> dict:
+    chat_id = str(payload.get("conversationId") or "").strip()
+    if not chat_id:
+        return {}
+
+    inv_num = int(payload.get("invocationNum") or 0)
+    is_mid_turn = inv_num > 1
+
+    reg = _fast_load_registry_if_member(chat_id)
+    inbox_dir = os.path.join(_hook_path("RUNTIME_DIR", RUNTIME_DIR), "bridge", "inbox", chat_id)
+    fallback_inbox_dir = os.path.join(_hook_path("BRIDGE_FALLBACK_INBOX_DIR", BRIDGE_FALLBACK_INBOX_DIR), chat_id)
+    has_inbox = os.path.isdir(inbox_dir) or os.path.isdir(fallback_inbox_dir)
+    has_alert_spool = _has_spooled_alerts_fast()
+    if reg is None and not has_inbox and not has_alert_spool:
+        return {}
+
+    reg_lib = _get_reg_lib()
+    sections: list[str] = []
+    if has_alert_spool:
+        try:
+            reg_lib.drain_spooled_alerts()
+        except Exception:
+            pass
+        if reg is not None:
+            reg = _fast_load_registry_if_member(chat_id)
+
+    msgs: list[dict] = []
+    if has_inbox:
+        msgs = reg_lib.pop_unread_bridge_messages(chat_id)
+        if msgs:
+            sections.append(_format_bridge_injection(msgs))
+
+    if reg is None:
+        return (
+            {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(sections)}}], "terminationBehavior": ""}
+            if sections
+            else {}
+        )
+
+    try:
+        reg_lib.sync_server_session_restart()
+    except Exception:
+        pass
+
+    node = _sync_own_metrics(chat_id, payload.get("transcriptPath"), payload.get("modelName"))
+    if not node:
+        return (
+            {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(sections)}}], "terminationBehavior": ""}
+            if sections
+            else {}
+        )
+
+    # Auto-ACK when the user replies to a chat in WAITING_HUMAN
+    if node.get("status") == "WAITING_HUMAN" and inv_num == 1 and payload.get("lastUserInput"):
+        def _auto_ack(cur: dict) -> dict:
+            n = (cur.get("nodes") or {}).get(chat_id)
+            if n and n.get("status") == "WAITING_HUMAN":
+                n["status"] = "ACTIVE"
+                if n.get("needs_human"):
+                    n["needs_human"]["ack"] = True
+                    n["needs_human"]["acked_at"] = reg_lib.now_iso()
+                    n["needs_human"]["acked_ts"] = time.time()
+                n["updated_at"] = reg_lib.now_iso()
+            return cur
+        reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _auto_ack)
+        node["status"] = "ACTIVE"
+
+    reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+    root_id = node.get("root_chat_id") or chat_id
+    tree = (reg.get("trees") or {}).get(root_id) or {}
+    soft_c = int(tree.get("soft_compacts") or 2)
+    max_c = int(tree.get("max_compacts") or 3)
+
+    if node.get("role") in ("regia", "orchestrator"):
+        alerts = reg_lib.get_active_alerts(reg, root_chat_id=root_id)
+        alert_ids = {str(a.get("chat_id") or "") for a in alerts if a.get("chat_id")}
+        cur_alert_sig = "|".join(
+            f"{a['chat_id']}:{a.get('status')}:{a.get('code')}:{a.get('reason')}"
+            for a in sorted(alerts, key=lambda x: str(x.get("chat_id") or ""))
+        )
+        prev_alert_sig = str(node.get("last_injected_alert_sig") or "")
+        should_emit_alerts = bool(alerts) and (not is_mid_turn or cur_alert_sig != prev_alert_sig)
+
+        if should_emit_alerts:
+            alert_lines = ["[God Mode Action Required] Child chats awaiting user confirmation:"]
+            for a in alerts:
+                a_title = str(a.get("title") or a["chat_id"][:8]).strip()
+                a_emoji = a.get("status_emoji") or reg_lib.status_emoji(a.get("status") or "WAITING_HUMAN")
+                alert_lines.append(f"- {a_emoji} [{a_title}](conversation://{a['chat_id']}) [{a['code']}]: {a['reason']}")
+            alert_lines.append(
+                "Notify the user clearly and include this native clickable conversation link with its minimal status symbol "
+                "(🟢 active, 🟡 waiting, ❌ blocked, ✅ done) directly in your chat reply."
+            )
+            sections.append("\n".join(alert_lines))
+
+        if not is_mid_turn:
+            _, active_children = reg_lib.get_active_nodes_for_chat(reg, chat_id, exclude_self=True)
+            non_alert_children = [
+                c for c in active_children
+                if str(c.get("chat_id") or "") not in alert_ids
+            ]
+            if non_alert_children:
+                compute_fn = _get_compute_metrics()
+                status_map = {
+                    "ACTIVE": "active",
+                    "WAITING_HUMAN": "waiting for human",
+                    "BLOCKED": "blocked",
+                }
+                active_lines = [
+                    "[God Mode Active Chats] Currently active workstreams linked to this Orchestrator (completed/archived excluded):"
+                ]
+                for child in non_alert_children:
+                    cid_child = str(child.get("chat_id") or "")
+                    c_title = str(child.get("title") or cid_child[:8]).strip()
+                    c_comp = int(child.get("compactions") or 0)
+                    if compute_fn and cid_child:
+                        c_tr = reg_lib.get_transcript_path(cid_child)
+                        if not os.path.exists(c_tr) and payload.get("transcriptPath"):
+                            b_root = reg_lib.resolve_brain_dir_from_transcript(payload.get("transcriptPath"))
+                            if b_root:
+                                c_tr = os.path.join(b_root, cid_child, ".system_generated", "logs", "transcript.jsonl")
+                        if os.path.exists(c_tr):
+                            try:
+                                c_comp = int(
+                                    (compute_fn(c_tr, reg_lib.COMPACTION_THRESHOLD, system_estimate=reg_lib.SYSTEM_PROMPT_ESTIMATE) or {}).get("compactions") or 0
+                                )
+                            except Exception:
+                                pass
+                    st_raw = str(child.get("status") or "ACTIVE")
+                    c_status = status_map.get(st_raw, "active")
+                    c_emoji = reg_lib.status_emoji(st_raw)
+                    active_lines.append(f"- {c_emoji} [{c_title}](conversation://{cid_child}) (Compact {c_comp}/{max_c}, {c_status})")
+                active_lines.append(
+                    "Use these native Markdown links directly in chat text with the 4 minimal status symbols "
+                    "(🟢 active, 🟡 waiting, ❌ blocked, ✅ done), never HTML tables or fake HTML buttons, and omit completed/archived chats unless requested. "
+                    "To sync live Antigravity titles run `god_mode.py active-links --live-titles`."
+                )
+                sections.append("\n".join(active_lines))
+
+        if inv_num == 1:
+            try:
+                from gm_core.doctor import get_validated_access_summary
+                acc_sum = get_validated_access_summary(reg_lib)
+                if acc_sum.get("services"):
+                    sections.append(f"[God Mode Access] {acc_sum['summary_line']}")
+            except Exception:
+                pass
+
+        if cur_alert_sig != prev_alert_sig:
+            def _save_alert_sig(cur: dict) -> dict:
+                n = (cur.get("nodes") or {}).get(chat_id)
+                if n is not None:
+                    n["last_injected_alert_sig"] = cur_alert_sig
+                return cur
+            reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _save_alert_sig)
+    else:
+        comp = int(node.get("compactions") or 0)
+        pct = node.get("memory_pct")
+        health = reg_lib.evaluate_chat_health(comp, pct, soft_c, max_c, domain=node.get("domain") or "custom")
+        prev_roll_comp = node.get("last_injected_rollover_comp")
+        if health == "ROLLOVER_NOW" and (not is_mid_turn or prev_roll_comp != comp):
+            sections.append(
+                f"[God Mode Critical Context] This chat reached {comp} compactions ({pct}%). "
+                "Update your HANDOVER file immediately and trigger rollover before editing more code."
+            )
+            if prev_roll_comp != comp:
+                def _save_roll_comp(cur: dict) -> dict:
+                    n = (cur.get("nodes") or {}).get(chat_id)
+                    if n is not None:
+                        n["last_injected_rollover_comp"] = comp
+                    return cur
+                reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _save_roll_comp)
+
+    if not sections:
+        return {}
+    return {
+        "injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(sections)}}],
+        "terminationBehavior": "",
+    }
+
+
+
+def handle_pre_tool_use(payload: dict) -> dict:
+    chat_id = str(payload.get("conversationId") or "").strip()
+    reg = _fast_load_registry_if_member(chat_id)
+    if reg is None:
+        return {"decision": "allow"}
+
+    node = (reg.get("nodes") or {}).get(chat_id)
+    if not node:
+        return {"decision": "allow"}
+
+    tool = payload.get("toolCall") or {}
+    tname = str(tool.get("name") or "").strip()
+    args = tool.get("args") or {}
+
+    reg_lib = _get_reg_lib()
+    artifact_dir = str(payload.get("artifactDirectoryPath") or "").strip()
+    own_brain = reg_lib.get_brain_chat_dir(chat_id, transcript_path=payload.get("transcriptPath"))
+    handover_path = str(node.get("handover_path") or "").strip()
+    root_id = node.get("root_chat_id") or ""
+    tree_meta = (reg.get("trees") or {}).get(root_id) or {}
+    env_cfg = tree_meta.get("environments") or {}
+    prod_locked = env_cfg.get("prod_locked", True) is not False
+    prod_paths = list(tree_meta.get("prod_paths") or env_cfg.get("prod_paths") or []) if prod_locked else []
+    dev_path = str(env_cfg.get("dev_path") or "").strip()
+    ws_path = str(node.get("workspace_path") or tree_meta.get("workspace_path") or payload.get("cwd") or "").strip()
+    is_regia = node.get("role") in ("regia", "orchestrator")
+    owned = node.get("owned_paths") or []
+
+    if tname in ("read_file", "view_file"):
+        if is_regia:
+            return {"decision": "allow"}
+        raw_path = str(args.get("Path") or args.get("path") or args.get("file_path") or args.get("AbsolutePath") or "").strip()
+        if raw_path:
+            sec_blk, sec_reason = reg_lib.is_secret_file_path(raw_path, ws_path or payload.get("cwd") or None)
+            if sec_blk:
+                return {"decision": "deny", "reason": f"God Mode secret guard: {sec_reason}"}
+        return {"decision": "allow"}
+
+    if tname in ("write_file", "edit_file"):
+        raw_path = str(args.get("Path") or args.get("path") or args.get("file_path") or "").strip()
+        if not raw_path:
+            return {"decision": "allow"}
+        if hs._is_under_dir(raw_path, artifact_dir) or hs._is_under_dir(raw_path, own_brain):
+            return {"decision": "allow"}
+        if handover_path and hs._same_resolved_path(raw_path, handover_path, workspace_root=ws_path):
+            return {"decision": "allow"}
+
+        if prod_paths:
+            prod_match = reg_lib.is_path_under_prod(raw_path, prod_paths, workspace_root=ws_path or payload.get("cwd"))
+            if prod_match:
+                return {
+                    "decision": "deny",
+                    "reason": hs._prod_deny_reason(os.path.basename(raw_path) or raw_path, prod_match, dev_path, reg_lib),
+                }
+
+        if is_regia:
+            return {"decision": "allow"}
+
+        prot, prot_reason = reg_lib.is_protected_shared_path(raw_path, ws_path or None)
+        if prot:
+            return {"decision": "deny", "reason": f"God Mode anti-collision: {prot_reason}"}
+
+        if owned and not any(hs._is_under_dir(raw_path, op, workspace_root=ws_path) for op in owned):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"God Mode anti-collision: '{os.path.basename(raw_path)}' is outside your owned_paths boundary. "
+                    "Coordinate with the Orchestrator instead of editing another workstream's files."
+                ),
+            }
+
+        secret_hit = hs._scan_write_payload_for_secrets(args)
+        if secret_hit:
+            return {
+                "decision": "deny",
+                "reason": f"God Mode secret guard: blocked literal secret pattern ({secret_hit}) in child write/edit payload.",
+            }
+
+    if tname == "run_command":
+        cmd = str(args.get("CommandLine") or "").strip()
+        raw_cwd = str(payload.get("cwd") or "").strip()
+        cmd_cwd = raw_cwd or ws_path
+        prod_deny = hs._check_prod_paths_command(
+            cmd, cmd_cwd, ws_path, prod_paths, dev_path, is_regia, env_cfg,
+            artifact_dir, own_brain, handover_path, reg_lib,
+        )
+        if prod_deny:
+            return prod_deny
+
+        if is_regia:
+            gate_deny = hs._check_regia_commit_gate(reg, node, cmd)
+            if gate_deny:
+                return gate_deny
+            return {"decision": "allow"}
+
+        cwd = raw_cwd if (raw_cwd and (not ws_path or hs._is_under_dir(raw_cwd, ws_path))) else (ws_path or raw_cwd)
+        if not hs._is_safe_internal_script_cmd(cmd, cwd=cwd):
+            secret_reads = hs._extract_shell_secret_read_targets(cmd, cwd, ws_path, reg_lib)
+            if secret_reads:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"God Mode secret guard: reading secret file '{os.path.basename(secret_reads[0])}' "
+                        "via shell is forbidden in child chats."
+                    ),
+                }
+            if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd):
+                regia_id = str(tree_meta.get("active_regia_id") or root_id or "").strip()
+                regia_node = (reg.get("nodes") or {}).get(regia_id) or {}
+                is_cross = bool(
+                    node.get("project_id")
+                    and regia_node.get("project_id")
+                    and node["project_id"] != regia_node["project_id"]
+                )
+                handoff_cmd = (
+                    f"bridge-send --to {regia_id} --kind REPORT --summary '<ready-to-release summary>'"
+                    if is_cross and regia_id
+                    else f"send_message(Recipient='{regia_id}', Message='<ready-to-release summary>')"
+                )
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "God Mode anti-collision: mutative Git commands (commit, push, checkout, restore, reset, "
+                        "clean, stash, switch, merge, rebase) and deployments are forbidden in child chats. "
+                        "Your files are yours and verified locally, while Git saves and deployment belong solely to the Orchestrator. "
+                        f"Do not stop passively: hand off your ready-to-release report immediately via {handoff_cmd}, "
+                        "then close this child chat with `god_mode.py done`."
+                    ),
+                }
+            for target_p in hs._extract_extended_prod_targets(cmd, cwd, ws_path=ws_path):
+                if (
+                    hs._is_under_dir(target_p, artifact_dir)
+                    or hs._is_under_dir(target_p, own_brain)
+                    or (not (ws_path and hs._is_under_dir(target_p, ws_path)) and hs._is_safe_temp_target(target_p))
+                ):
+                    continue
+                if handover_path and hs._same_resolved_path(target_p, handover_path, workspace_root=ws_path):
+                    continue
+                prot, prot_reason = reg_lib.is_protected_shared_path(target_p, ws_path or None)
+                if prot:
+                    return {"decision": "deny", "reason": f"God Mode anti-collision (shell): {prot_reason}"}
+                if owned and ws_path and hs._is_under_dir(target_p, ws_path) and not any(hs._is_under_dir(target_p, op, workspace_root=ws_path) for op in owned):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"God Mode anti-collision (shell): write to '{os.path.basename(target_p)}' "
+                            "is outside your owned_paths boundary."
+                        ),
+                    }
+            if not hs._is_verified_safe_child_shell(cmd, cwd, ws_path, owned, artifact_dir, own_brain, handover_path):
+                return {
+                    "decision": "force_ask",
+                    "reason": (
+                        "God Mode policy confirmation: ambiguous or indirect child shell command "
+                        "(cannot statically prove strictly read-only or owned_paths scope). Confirm to run."
+                    ),
+                }
+
+    if is_regia:
+        return {"decision": "allow"}
+
+    is_browser = tname.startswith("browser_") or (
+        tname == "invoke_subagent" and str(args.get("TypeName") or "").strip() == "browser"
+    )
+    if is_browser:
+        root_id = node.get("root_chat_id") or ""
+        locks = ((reg.get("trees") or {}).get(root_id) or {}).get("locks") or {}
+        b_lock = locks.get("browser")
+        if b_lock and b_lock.get("holder_chat_id") != chat_id:
+            holder_id = b_lock.get("holder_chat_id")
+            holder_node = (reg.get("nodes") or {}).get(holder_id) or {}
+            holder_waiting = holder_node.get("status") == "WAITING_HUMAN"
+            not_expired = float(b_lock.get("expires_at") or 0.0) > time.time()
+            if (not_expired or holder_waiting) and holder_node.get("status") not in ("DONE", "ARCHIVED"):
+                holder = b_lock.get("holder_title") or holder_id
+                return {
+                    "decision": "deny",
+                    "reason": f"God Mode resource lock: browser is currently held by '{holder}'.",
+                }
+
+    return {"decision": "allow"}
+
+
+
+def handle_post_tool_use(payload: dict) -> dict:
+    chat_id = str(payload.get("conversationId") or "").strip()
+    reg = _fast_load_registry_if_member(chat_id)
+    if reg is None:
+        return {}
+
+    node = (reg.get("nodes") or {}).get(chat_id) or {}
+    root_id = node.get("root_chat_id") or chat_id
+    tree = (reg.get("trees") or {}).get(root_id) or {}
+    locks = tree.get("locks") or {}
+    holds_lock = any(isinstance(lv, dict) and lv.get("holder_chat_id") == chat_id for lv in locks.values())
+    needs_inval_check = bool(node.get("role") in ("regia", "orchestrator") and tree.get("integration_verified_at"))
+    err = str(payload.get("error") or "")
+
+    # Fast-exit without importing heavy modules or taking file locks when nothing applies
+    if not holds_lock and not needs_inval_check and not err:
+        return {}
+
+    reg_lib = _get_reg_lib()
+
+    # 1. Renew lease heartbeat ONLY if this chat currently holds a resource lock
+    if holds_lock:
+        reg_lib.renew_locks_heartbeat(chat_id)
+
+    # 2. Invalidate integration_verified_at if Orchestrator modifies repo files after verification
+    if needs_inval_check:
+        tool = payload.get("toolCall") or {}
+        tname = str(tool.get("name") or "").strip()
+        args = tool.get("args") or {}
+        artifact_dir = str(payload.get("artifactDirectoryPath") or "").strip()
+        own_brain = reg_lib.get_brain_chat_dir(chat_id, transcript_path=payload.get("transcriptPath"))
+        should_invalidate = False
+
+        if tname in ("write_file", "edit_file"):
+            raw_path = str(args.get("Path") or args.get("path") or args.get("file_path") or "").strip()
+            if raw_path and not (
+                hs._is_under_dir(raw_path, artifact_dir)
+                or hs._is_under_dir(raw_path, own_brain)
+                or hs._is_under_dir(raw_path, reg_lib.RUNTIME_DIR)
+            ):
+                should_invalidate = True
+        elif tname == "run_command":
+            cmd = str(args.get("CommandLine") or "").strip()
+            cwd = str(payload.get("cwd") or "")
+            is_safe_extra = any(cmd.startswith(pfx) for pfx in reg_lib.EXTRA_SAFE_READONLY_PREFIXES)
+            if (
+                cmd
+                and not SAFE_READONLY_CMD_RX.search(cmd)
+                and not hs._matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd)
+                and not hs._is_safe_internal_script_cmd(cmd, cwd=cwd)
+                and not is_safe_extra
+            ):
+                should_invalidate = True
+
+        if should_invalidate:
+            def _inv(cur: dict) -> dict:
+                t = (cur.get("trees") or {}).get(root_id)
+                if t:
+                    t["integration_verified_at"] = None
+                return cur
+            reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _inv)
+
+    # 3. High-confidence human blocker detection
+    if err:
+        hit = reg_lib.detect_human_blocker_text(err)
+        if hit:
+            code, reason = hit
+            reg_lib.record_alert_in_registry(chat_id, code, reason, notify_mac=True)
+    return {}
+
+
+
+def _read_last_planner_text(transcript_path: str | None) -> str:
+    if not transcript_path or not os.path.exists(transcript_path):
+        return ""
+    last_text = ""
+    try:
+        with open(transcript_path, "r", encoding="utf-8", errors="ignore") as fp:
+            lines = fp.readlines()[-25:]
+        for line in lines:
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
+                content = obj.get("content") or ""
+                if isinstance(content, str) and content.strip():
+                    last_text = content
+    except Exception:
+        return ""
+    return last_text
+
+
+
+def handle_stop(payload: dict) -> dict:
+    chat_id = str(payload.get("conversationId") or "").strip()
+    reg = _fast_load_registry_if_member(chat_id)
+    if reg is None:
+        return {}
+
+    reg_lib = _get_reg_lib()
+    node = _sync_own_metrics(chat_id, payload.get("transcriptPath"), payload.get("modelName"))
+    if not node:
+        return {}
+
+    reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+    root_id = node.get("root_chat_id") or chat_id
+    tree = (reg.get("trees") or {}).get(root_id) or {}
+    soft_c = int(tree.get("soft_compacts") or 2)
+    max_c = int(tree.get("max_compacts") or 3)
+    comp = int(node.get("compactions") or 0)
+    pct = node.get("memory_pct")
+    health = reg_lib.evaluate_chat_health(comp, pct, soft_c, max_c, domain=node.get("domain") or "custom")
+
+    if health == "ROLLOVER_NOW" and node.get("compact_alerted_at_count") != comp:
+        ok, _ = reg_lib.send_notification(
+            reg_lib.BRAND_TITLE,
+            f"Context limit on {node.get('title') or chat_id[:8]}",
+            f"Reached {comp}/{max_c} compactions: roll over to a fresh chat.",
+            priority="normal",
+        )
+        if ok:
+            def _mark_compact(cur: dict) -> dict:
+                n = (cur.get("nodes") or {}).get(chat_id)
+                if n:
+                    n["compact_alerted_at_count"] = comp
+                return cur
+            reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _mark_compact)
+
+    last_txt = _read_last_planner_text(payload.get("transcriptPath"))
+    hit = reg_lib.detect_human_blocker_text(last_txt)
+    if hit:
+        code, reason = hit
+        reg_lib.record_alert_in_registry(chat_id, code, reason, notify_mac=True)
+    return {}
+
+
+
+def run_hook_cli() -> int:
+    parser = argparse.ArgumentParser(description="Antigravity God Mode PM lifecycle hook runner")
+    parser.add_argument("--event", required=True, choices=["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"])
+    args = parser.parse_args()
+
+    hm = sys.modules.get("god_mode_hook")
+    disabled_fn = hm.__dict__.get("_is_disabled_fast", _is_disabled_fast) if hm is not None else _is_disabled_fast
+    if disabled_fn():
+        print(json.dumps({"decision": "allow"} if args.event == "PreToolUse" else {}))
+        return 0
+
+    stdin_fn = hm.__dict__.get("_read_stdin_json", _read_stdin_json) if hm is not None else _read_stdin_json
+    payload = stdin_fn()
+    handlers = {
+        "SessionStart": ("handle_session_start", handle_session_start),
+        "PreInvocation": ("handle_pre_invocation", handle_pre_invocation),
+        "PreToolUse": ("handle_pre_tool_use", handle_pre_tool_use),
+        "PostToolUse": ("handle_post_tool_use", handle_post_tool_use),
+        "Stop": ("handle_stop", handle_stop),
+    }
+    fn_name, default_fn = handlers[args.event]
+    handler_fn = hm.__dict__.get(fn_name, default_fn) if hm is not None else default_fn
+    try:
+        out = handler_fn(payload)
+    except Exception as exc:
+        _log_hook_error(args.event, exc)
+        if args.event == "PreToolUse":
+            tname = str(((payload.get("toolCall") or {}).get("name")) or "").strip()
+            if tname in ("write_file", "edit_file", "run_command", "read_file", "view_file", "invoke_subagent") or tname.startswith("browser_"):
+                out = {
+                    "decision": "force_ask",
+                    "reason": "God Mode safety fallback: PreToolUse validation error; confirm manually before executing.",
+                }
+            else:
+                out = {"decision": "allow"}
+        else:
+            out = {}
+
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+

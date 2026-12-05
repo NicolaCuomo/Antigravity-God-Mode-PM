@@ -79,6 +79,137 @@ SPEAKING_LABELS = {
     },
 }
 
+PROJECT_TYPE_ALIASES = {
+    "programmazione": "programmazione",
+    "programming": "programmazione",
+    "software_product": "programmazione",
+    "software": "programmazione",
+    "code": "programmazione",
+    "auto": "programmazione",
+    "grafica": "grafica",
+    "design": "grafica",
+    "design_media": "grafica",
+    "video": "grafica",
+    "media": "grafica",
+    "documentazione": "documentazione",
+    "docs": "documentazione",
+    "docs_copy": "documentazione",
+    "copy": "documentazione",
+    "documentation": "documentazione",
+    "ricerca": "ricerca",
+    "research": "ricerca",
+    "analysis": "ricerca",
+    "ricerche": "ricerca",
+}
+
+PROJECT_TYPE_PRESETS = {
+    "programmazione": {
+        "badge": {"en": "Coding", "it": "Programmazione"},
+        "titles": BOX_TITLES,
+        "labels": SPEAKING_LABELS,
+    },
+    "grafica": {
+        "badge": {"en": "Design & Video", "it": "Grafica & Video"},
+        "titles": {
+            "en": {"locale": "1. Local Files", "git": "2. Brand Kit", "build": "3. Preview", "live": "4. Exported", "argomento": "5. Chat"},
+            "it": {"locale": "1. File Locali", "git": "2. Brand Kit", "build": "3. Anteprima", "live": "4. Esportato", "argomento": "5. Chat"},
+        },
+        "labels": {
+            "en": {
+                "locale": {"OK": "ASSETS READY", "ORA": "UPDATE NOW", "ERRORE": "MISSING", "ATTESA": "PENDING"},
+                "git": {"OK": "BRAND ALIGNED", "ORA": "CHECK BRAND", "ERRORE": "OFF BRAND", "ATTESA": "NOT SET"},
+                "build": {"OK": "PREVIEW OK", "ORA": "REVIEW NOW", "ERRORE": "DEFECT", "ATTESA": "PENDING"},
+                "live": {"OK": "EXPORTED", "ORA": "EXPORT DUE", "ERRORE": "EXPORT FAIL", "ATTESA": "DRAFT ONLY"},
+                "argomento": {"OK": "SAME TOPIC", "CAMBIATO": "NEW CHAT"},
+            },
+            "it": {
+                "locale": {"OK": "FILE PRONTI", "ORA": "AGGIORNA ORA", "ERRORE": "MANCANTE", "ATTESA": "IN ATTESA"},
+                "git": {"OK": "ALLINEATO", "ORA": "VERIFICA KIT", "ERRORE": "FUORI BRAND", "ATTESA": "NON IMPOSTATO"},
+                "build": {"OK": "ANTEPRIMA OK", "ORA": "DA RIVEDERE", "ERRORE": "DIFETTO", "ATTESA": "DA FARE"},
+                "live": {"OK": "ESPORTATO", "ORA": "DA ESPORTARE", "ERRORE": "ERRORE EXPORT", "ATTESA": "SOLO BOZZA"},
+                "argomento": {"OK": "STESSO TEMA", "CAMBIATO": "NUOVA CHAT"},
+            },
+        },
+    },
+    "documentazione": {
+        "badge": {"en": "Docs & Copy", "it": "Documentazione"},
+        "titles": {
+            "en": {"locale": "1. Draft", "git": "2. Sources", "build": "3. Review", "live": "4. Shared", "argomento": "5. Chat"},
+            "it": {"locale": "1. Bozza", "git": "2. Fonti", "build": "3. Revisione", "live": "4. Condiviso", "argomento": "5. Chat"},
+        },
+        "labels": {
+            "en": {
+                "locale": {"OK": "DRAFT READY", "ORA": "EDIT NOW", "ERRORE": "INCOMPLETE", "ATTESA": "PENDING"},
+                "git": {"OK": "SOURCES LINKED", "ORA": "VERIFY LINKS", "ERRORE": "MISSING REF", "ATTESA": "NO SOURCES"},
+                "build": {"OK": "REVIEWED", "ORA": "REVIEW DUE", "ERRORE": "ISSUES", "ATTESA": "PENDING"},
+                "live": {"OK": "SHARED", "ORA": "PUBLISH DUE", "ERRORE": "SYNC ERROR", "ATTESA": "LOCAL DRAFT"},
+                "argomento": {"OK": "SAME TOPIC", "CAMBIATO": "NEW CHAT"},
+            },
+            "it": {
+                "locale": {"OK": "BOZZA PRONTA", "ORA": "MODIFICA ORA", "ERRORE": "INCOMPLETA", "ATTESA": "IN ATTESA"},
+                "git": {"OK": "FONTI OK", "ORA": "VERIFICA LINK", "ERRORE": "FONTI ASSENTI", "ATTESA": "SENZA FONTI"},
+                "build": {"OK": "REVISIONATO", "ORA": "DA RIVEDERE", "ERRORE": "ERRORI", "ATTESA": "DA FARE"},
+                "live": {"OK": "CONDIVISO", "ORA": "DA CONDIVIDERE", "ERRORE": "ERRORE SYNC", "ATTESA": "SOLO BOZZA"},
+                "argomento": {"OK": "STESSO TEMA", "CAMBIATO": "NUOVA CHAT"},
+            },
+        },
+    },
+    "ricerca": {
+        "badge": {"en": "Research", "it": "Ricerca"},
+        "titles": {
+            "en": {"locale": "1. Goal", "git": "2. Real Sources", "build": "3. Checks", "live": "4. Synthesis", "argomento": "5. Chat"},
+            "it": {"locale": "1. Obiettivo", "git": "2. Fonti Reali", "build": "3. Verifiche", "live": "4. Sintesi", "argomento": "5. Chat"},
+        },
+        "labels": {
+            "en": {
+                "locale": {"OK": "SCOPED", "ORA": "CLARIFY NOW", "ERRORE": "UNCLEAR", "ATTESA": "PENDING"},
+                "git": {"OK": "VERIFIED", "ORA": "CHECK SOURCES", "ERRORE": "UNVERIFIED", "ATTESA": "NO SOURCES"},
+                "build": {"OK": "CROSS-CHECKED", "ORA": "VERIFY NOW", "ERRORE": "CONTRADICTED", "ATTESA": "PENDING"},
+                "live": {"OK": "SYNTHESIS OK", "ORA": "WRAP UP NOW", "ERRORE": "INCOMPLETE", "ATTESA": "IN PROGRESS"},
+                "argomento": {"OK": "SAME TOPIC", "CAMBIATO": "NEW CHAT"},
+            },
+            "it": {
+                "locale": {"OK": "DEFINITO", "ORA": "CHIARIRE ORA", "ERRORE": "CONFUSO", "ATTESA": "IN ATTESA"},
+                "git": {"OK": "VERIFICATE", "ORA": "CERCA FONTI", "ERRORE": "NON VERIFICATE", "ATTESA": "SENZA FONTI"},
+                "build": {"OK": "CONFERMATO", "ORA": "DA VERIFICARE", "ERRORE": "DISCORDANTE", "ATTESA": "DA FARE"},
+                "live": {"OK": "SINTESI PRONTA", "ORA": "CHIUDI SINTESI", "ERRORE": "INCOMPLETA", "ATTESA": "IN CORSO"},
+                "argomento": {"OK": "STESSO TEMA", "CAMBIATO": "NUOVA CHAT"},
+            },
+        },
+    },
+}
+
+
+def normalize_project_type(raw: str | None) -> str:
+    cleaned = str(raw or "").strip().lower()
+    return PROJECT_TYPE_ALIASES.get(cleaned, "programmazione")
+
+
+def resolve_box_config(project_type: str, lang: str, sb_cfg: dict | None = None) -> tuple[dict, dict, str]:
+    """Resolves preset titles, speaking labels, and inline badge applying local custom overrides."""
+    preset = PROJECT_TYPE_PRESETS.get(project_type, PROJECT_TYPE_PRESETS["programmazione"])
+    titles = dict(preset["titles"].get(lang, preset["titles"]["en"]))
+    base_labels = preset["labels"].get(lang, preset["labels"]["en"])
+    labels = {k: dict(v) for k, v in base_labels.items()}
+    badge = preset["badge"].get(lang, preset["badge"]["en"])
+
+    if isinstance(sb_cfg, dict):
+        custom_titles = sb_cfg.get("custom_titles")
+        if isinstance(custom_titles, dict):
+            for k in ("locale", "git", "build", "live", "argomento"):
+                if str(custom_titles.get(k) or "").strip():
+                    titles[k] = str(custom_titles[k]).strip()
+        custom_labels = sb_cfg.get("custom_labels")
+        if isinstance(custom_labels, dict):
+            for k, mapping in custom_labels.items():
+                if k in labels and isinstance(mapping, dict):
+                    for st_k, st_val in mapping.items():
+                        if str(st_val or "").strip():
+                            labels[k][st_k] = str(st_val).strip()
+        if str(sb_cfg.get("project_badge") or "").strip():
+            badge = str(sb_cfg["project_badge"]).strip()
+    return titles, labels, badge
+
 
 def _load_registry_module():
     if not REGISTRY_MOD_PATH.exists():
@@ -326,11 +457,12 @@ def _auto_copilot_note(
     return "All systems aligned: safe to continue."
 
 
-def render_box(key: str, title: str, state: str, detail: str = "", lang: str = "en") -> str:
+def render_box(key: str, title: str, state: str, detail: str = "", lang: str = "en", labels_map: dict | None = None) -> str:
     """Renders one compact two-line status box."""
     border, bg, text_color = STATUS_STYLE[state]
     label_color = "var(--muted-foreground)" if state == "ATTESA" else "var(--foreground)"
-    spoken = SPEAKING_LABELS.get(lang, SPEAKING_LABELS["en"])[key].get(state, state)
+    src_labels = labels_map or SPEAKING_LABELS.get(lang, SPEAKING_LABELS["en"])
+    spoken = src_labels.get(key, {}).get(state, state)
     if detail:
         spoken = f"{spoken} ({detail})"
     return (
@@ -342,24 +474,68 @@ def render_box(key: str, title: str, state: str, detail: str = "", lang: str = "
     )
 
 
+def _read_recent_hook_errors(hook_errors_path: str, max_lines: int = 20) -> dict:
+    """Inspects runtime/hook_errors.log so fail-open hook errors are never silent."""
+    if not hook_errors_path or not os.path.isfile(hook_errors_path):
+        return {"count": 0, "latest": ""}
+    try:
+        if os.path.getsize(hook_errors_path) <= 0:
+            return {"count": 0, "latest": ""}
+        with open(hook_errors_path, "r", encoding="utf-8", errors="ignore") as fp:
+            lines = [ln.strip() for ln in fp.readlines() if ln.strip()]
+        if not lines:
+            return {"count": 0, "latest": ""}
+        tail = lines[-max_lines:]
+        return {"count": len(tail), "total_lines": len(lines), "latest": tail[-1][:180]}
+    except OSError:
+        return {"count": 0, "latest": ""}
+
+
+def _render_hook_error_banner(hook_err_info: dict, lang: str = "en") -> list[str]:
+    cnt = int(hook_err_info.get("count") or 0)
+    if cnt <= 0:
+        return []
+    title = (
+        f"Avviso hook ({cnt} errori recenti in hook_errors.log)"
+        if lang == "it"
+        else f"Hook warning ({cnt} recent error(s) in hook_errors.log)"
+    )
+    hint = (
+        "Esegui god_mode.py doctor per ispezionare il dettaglio."
+        if lang == "it"
+        else "Run god_mode.py doctor to inspect details."
+    )
+    latest = html.escape(str(hook_err_info.get("latest") or hint))
+    return [
+        '<div class="px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2" style="background-color: color-mix(in srgb, var(--warning) 14%, var(--card)); border-color: var(--warning);">',
+        '<div class="min-w-0">',
+        f'<div class="font-semibold text-xs truncate" style="color: var(--warning);">{html.escape(title)}</div>',
+        f'<div class="text-[11px] text-[var(--muted-foreground)] truncate">{latest}</div>',
+        '</div>',
+        '</div>',
+    ]
+
+
 def _render_alert_banners(alerts: list[dict], lang: str = "en") -> list[str]:
     if not alerts:
         return []
     out: list[str] = []
     heading = "Azione richiesta in" if lang == "it" else "Action required in"
-    btn_text = "Apri chat" if lang == "it" else "Open chat"
+    hint_text = "Link in chat qui sotto" if lang == "it" else "Link in chat below"
     fallback_reason = "Intervento umano richiesto" if lang == "it" else "Human confirmation required"
     for a in alerts[:3]:
         cid = html.escape(a["chat_id"])
         title = html.escape(a.get("title") or cid[:8])
         reason = html.escape(a.get("reason") or fallback_reason)
+        st = str(a.get("status") or "WAITING_HUMAN").upper()
+        emoji = html.escape(a.get("status_emoji") or ("❌" if st == "BLOCKED" else "🟡"))
         out.extend([
             '<div class="px-2.5 py-2 rounded-md border flex items-center justify-between gap-2" style="background-color: color-mix(in srgb, var(--error) 14%, var(--card)); border-color: var(--error);">',
             '<div class="min-w-0">',
-            f'<div class="font-semibold text-xs truncate" style="color: var(--error);">{heading} {title}</div>',
+            f'<div class="font-semibold text-xs truncate" style="color: var(--error);">{emoji} {heading} {title}</div>',
             f'<div class="text-xs text-[var(--foreground)] truncate">{reason}</div>',
             '</div>',
-            f'<a href="conversation://{cid}" class="shrink-0 px-2.5 py-1 rounded border text-xs font-semibold no-underline" style="border-color: var(--error); color: var(--error); background-color: var(--card);">{btn_text}</a>',
+            f'<span class="shrink-0 px-2 py-0.5 rounded border text-[11px] font-medium" style="border-color: var(--error); color: var(--error); background-color: var(--card);">{hint_text}</span>',
             '</div>',
         ])
     return out
@@ -376,54 +552,132 @@ def build_html(args, metrics: dict, repo_info: dict, chat_id: str | None, reg_li
     cap_k = round(args.threshold / 1000)
 
     mem_word = "Memoria" if lang == "it" else "Memory"
+    src_raw = str(metrics.get("source") or "missing")
+    if lang == "it":
+        src_map = {"api_tokens": "reale", "char_estimate": "stima", "missing": "dato assente"}
+    else:
+        src_map = {"api_tokens": "real", "char_estimate": "est.", "missing": "no data"}
+    src_lbl = src_map.get(src_raw, src_raw)
     if pct is not None:
-        mem_summary = f"{mem_word} {pct_text} ({active_k}k/{cap_k}k, Compact {comp_count}/{args.max_compacts}, {mem_label})"
+        mem_summary = f"{mem_word} {pct_text} ({active_k}k/{cap_k}k, {src_lbl}, Compact {comp_count}/{args.max_compacts}, {mem_label})"
     else:
         na_word = "N/D" if lang == "it" else "N/A"
-        mem_summary = f"{mem_word} {na_word} (Compact {comp_count}/{args.max_compacts})"
+        mem_summary = f"{mem_word} {na_word} ({src_lbl}, Compact {comp_count}/{args.max_compacts})"
 
-    nota_raw = (args.nota or "").strip() or _auto_copilot_note(
-        args.locale,
-        args.git,
-        args.build,
-        args.live,
-        args.argomento,
-        mem_label,
-        repo_info,
-        comp_count,
-        args.max_compacts,
-        lang=lang,
+    folder_moved = bool(getattr(args, "folder_moved", False))
+    moved_hint = (
+        "Cartella spostata nel Finder: usa File -> Apri cartella sulla nuova posizione"
+        if lang == "it"
+        else "Folder moved in Finder: use File -> Open Folder on the new location"
     )
+    nota_raw = (args.nota or "").strip()
+    if folder_moved and not nota_raw:
+        nota_raw = moved_hint
+    elif not nota_raw:
+        nota_raw = _auto_copilot_note(
+            args.locale,
+            args.git,
+            args.build,
+            args.live,
+            args.argomento,
+            mem_label,
+            repo_info,
+            comp_count,
+            args.max_compacts,
+            lang=lang,
+        )
     nota = html.escape(nota_raw)
-    git_detail = str(repo_info["dirty_count"]) if args.git == "ORA" and repo_info.get("dirty_count") else ""
-    compact_detail = f"Compact {comp_count}/{args.max_compacts}"
-    titles = BOX_TITLES.get(lang, BOX_TITLES["en"])
-
-    boxes = "\n".join([
-        render_box("locale", titles["locale"], args.locale, lang=lang),
-        render_box("git", titles["git"], args.git, git_detail, lang=lang),
-        render_box("build", titles["build"], args.build, lang=lang),
-        render_box("live", titles["live"], args.live, lang=lang),
-        render_box("argomento", titles["argomento"], args.argomento, compact_detail, lang=lang),
-    ])
-
     reg_lib = reg_lib or _load_registry_module()
     alert_lines: list[str] = []
-    extra_meta = {"active_matrioska_nodes": 0, "matrioska_nodes": 0, "active_alerts": 0}
+    sb_cfg = getattr(reg_lib, "STATUS_BAR_CFG", {}) if reg_lib else {}
+    raw_ptype = getattr(args, "project_type", None) or (sb_cfg.get("project_type") if isinstance(sb_cfg, dict) else None)
+    dept_label = str(getattr(args, "department", "") or (sb_cfg.get("department") if isinstance(sb_cfg, dict) else "") or "").strip()
+
+    reg = None
+    tree = None
+    active_nodes = []
+    hook_errors_path = (
+        getattr(reg_lib, "HOOK_ERRORS_LOG", "") if reg_lib else ""
+    ) or os.path.join(
+        os.path.abspath(os.path.expanduser(os.environ.get("GOD_MODE_RUNTIME_DIR") or "~/.gemini/god-mode/runtime")),
+        "hook_errors.log",
+    )
+    hook_err_info = _read_recent_hook_errors(hook_errors_path)
+    extra_meta = {
+        "active_matrioska_nodes": 0,
+        "matrioska_nodes": 0,
+        "active_alerts": 0,
+        "folder_moved": folder_moved,
+        "hook_errors_count": hook_err_info["count"],
+    }
 
     if reg_lib and chat_id:
         reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        if hasattr(reg_lib, "overlay_spooled_alerts"):
+            reg = reg_lib.overlay_spooled_alerts(reg)
         if hasattr(reg_lib, "get_active_nodes_for_chat"):
             tree, active_nodes = reg_lib.get_active_nodes_for_chat(reg, chat_id, exclude_self=False)
         else:
             tree, all_nodes = reg_lib.get_tree_for_chat(reg, chat_id, include_archive=False)
             active_nodes = [n for n in all_nodes if n.get("status") in ("ACTIVE", "WAITING_HUMAN", "BLOCKED")]
+        if tree and not getattr(args, "project_type", None):
+            state_dir = str(tree.get("state_dir") or "").strip()
+            st_file = os.path.join(state_dir, "GOD_MODE_STATE.json") if state_dir else ""
+            if st_file and os.path.isfile(st_file):
+                st_data = reg_lib.read_json_safe(st_file, {})
+                if st_data.get("project_type") and str(st_data.get("project_type")).lower() != "auto":
+                    raw_ptype = st_data.get("project_type")
+            if not raw_ptype and tree.get("project_type") and str(tree.get("project_type")).lower() != "auto":
+                raw_ptype = tree.get("project_type")
+        node_self = (reg.get("nodes") or {}).get(chat_id) or {}
+        if not dept_label and node_self.get("domain") and node_self.get("domain") != "custom":
+            dept_label = str(getattr(reg_lib, "DOMAIN_LABELS", {}).get(node_self["domain"], node_self["domain"]))
+
         if tree and tree.get("status") != "CLOSED":
             extra_meta["active_matrioska_nodes"] = len(active_nodes)
             extra_meta["matrioska_nodes"] = len(active_nodes)
             alerts = reg_lib.get_active_alerts(reg, root_chat_id=tree.get("root_chat_id"))
             extra_meta["active_alerts"] = len(alerts)
             alert_lines = _render_alert_banners(alerts, lang=lang)
+
+    resolved_ptype = normalize_project_type(raw_ptype)
+    titles, labels_map, type_badge = resolve_box_config(resolved_ptype, lang, sb_cfg=sb_cfg)
+    if folder_moved:
+        args.locale = "ORA"
+        labels_map.setdefault("locale", {})["ORA"] = "CARTELLA SPOSTATA" if lang == "it" else "FOLDER MOVED"
+    extra_meta["project_type"] = resolved_ptype
+    extra_meta["box_titles"] = titles
+    extra_meta["department"] = dept_label
+
+    hook_err_lines = _render_hook_error_banner(hook_err_info, lang=lang)
+    moved_banner_lines = (
+        [
+            '<div class="px-2.5 py-1.5 rounded-md border flex items-center justify-between gap-2" style="background-color: color-mix(in srgb, var(--warning) 14%, var(--card)); border-color: var(--warning);">',
+            f'<div class="text-xs font-medium truncate" style="color: var(--warning);">{html.escape(moved_hint)}</div>',
+            '</div>',
+        ]
+        if folder_moved and (args.nota or "").strip() and moved_hint not in (args.nota or "")
+        else []
+    )
+
+    git_detail = str(repo_info["dirty_count"]) if args.git == "ORA" and repo_info.get("dirty_count") else ""
+    compact_detail = f"Compact {comp_count}/{args.max_compacts}"
+    boxes = "\n".join([
+        render_box("locale", titles["locale"], args.locale, lang=lang, labels_map=labels_map),
+        render_box("git", titles["git"], args.git, git_detail, lang=lang, labels_map=labels_map),
+        render_box("build", titles["build"], args.build, lang=lang, labels_map=labels_map),
+        render_box("live", titles["live"], args.live, lang=lang, labels_map=labels_map),
+        render_box("argomento", titles["argomento"], args.argomento, compact_detail, lang=lang, labels_map=labels_map),
+    ])
+
+    type_prefix = "Tipo" if lang == "it" else "Type"
+    scope_text = f"{type_prefix}: {type_badge}" + (f" / {dept_label}" if dept_label else "")
+    scope_tag = (
+        f'<span class="px-1.5 py-0.5 rounded border border-[var(--card-border)] text-[10px] '
+        f'font-semibold text-[var(--muted-foreground)] shrink-0">{html.escape(scope_text)}</span>'
+        if (getattr(args, "project_type", None) or raw_ptype or dept_label)
+        else ""
+    )
 
     lines = [
         "<!DOCTYPE html>",
@@ -440,10 +694,13 @@ def build_html(args, metrics: dict, repo_info: dict, chat_id: str | None, reg_li
         '<div class="w-full h-1.5 rounded-full overflow-hidden bg-[var(--card)] border border-[var(--card-border)]">',
         f'<div class="h-full rounded-full" style="width: {bar_width}%; background-color: {mem_color};"></div>',
         "</div>",
-        '<div class="flex items-center justify-between text-xs text-[var(--muted-foreground)] px-0.5">',
-        f'<span class="truncate pr-2">{nota}</span>',
+        '<div class="flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)] px-0.5">',
+        scope_tag,
+        f'<span class="truncate flex-1 pr-2">{nota}</span>',
         f'<span class="font-bold shrink-0" style="color: {mem_color};">{html.escape(mem_summary)}</span>',
         "</div>",
+        *moved_banner_lines,
+        *hook_err_lines,
         *alert_lines,
         "</div>",
         "</body>",
@@ -469,6 +726,8 @@ def main() -> int:
     parser.add_argument("--argomento", "--topic", dest="argomento", default="OK", help="OK|CHANGED (or CAMBIATO)")
     parser.add_argument("--nota", "--note", dest="nota", default="", help="Single-line status note or next move")
     parser.add_argument("--lang", choices=["en", "it"], default=default_lang, help="UI label language (en or it)")
+    parser.add_argument("--project-type", default=None, help="Preset profile: programmazione|grafica|documentazione|ricerca")
+    parser.add_argument("--department", default=None, help="Optional current department badge text")
     parser.add_argument("--threshold", type=int, default=default_threshold)
     parser.add_argument("--max-compacts", type=int, default=3, help="Compaction threshold before chat rollover")
     parser.add_argument("--json", action="store_true", help="Print JSON summary")
@@ -479,6 +738,11 @@ def main() -> int:
     args.build = _normalize_state(args.build, "build")
     args.live = _normalize_state(args.live, "live")
     args.argomento = _normalize_state(args.argomento, "argomento")
+
+    repo_abs = os.path.abspath(os.path.expanduser(args.repo)) if args.repo else ""
+    args.folder_moved = bool(repo_abs and not os.path.isdir(repo_abs))
+    if args.folder_moved:
+        args.locale = "ORA"
 
     repo_info = detect_repo_states(args.repo) if (args.git == "AUTO" or args.live == "AUTO") else {
         "git": args.git, "live": args.live, "dirty_count": 0, "last_commit": "", "last_deploy": ""
