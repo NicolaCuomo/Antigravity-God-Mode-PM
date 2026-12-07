@@ -15,25 +15,47 @@ def register_project_workspace(
     project_id: str | None,
     project_name: str | None = None,
 ) -> dict:
-    """Stores workspace_path <-> project_id mapping in the global projects map."""
+    """Stores workspace_path <-> project_id mapping without clobbering primary project_name across shared project_id."""
     if not project_id and not workspace_paths:
         return storage.read_json_safe(cfg.PROJECTS_MAP_PATH, storage.empty_projects_map())
 
     def _mutate(data: dict) -> dict:
         workspaces = data.setdefault("workspaces", {})
         projects = data.setdefault("projects", {})
+        ts = storage.now_iso()
+        explicit_name = str(project_name).strip() if project_name and str(project_name).strip() else None
         for raw_ws in workspace_paths or []:
             if not raw_ws:
                 continue
             ws = storage.normalize_path(raw_ws)
-            name = project_name or os.path.basename(ws) or ws
+            prev_ws_entry = workspaces.get(ws) if isinstance(workspaces.get(ws), dict) else {}
+            eff_name = explicit_name or str(prev_ws_entry.get("project_name") or "").strip() or os.path.basename(ws) or ws
             if project_id:
-                workspaces[ws] = {"project_id": project_id, "project_name": name, "last_seen": storage.now_iso()}
-                proj_entry = projects.setdefault(project_id, {"project_id": project_id, "project_name": name, "workspaces": []})
-                proj_entry["project_name"] = name
-                proj_entry["last_seen"] = storage.now_iso()
-                if ws not in proj_entry["workspaces"]:
-                    proj_entry["workspaces"].append(ws)
+                workspaces[ws] = {"project_id": project_id, "project_name": eff_name, "last_seen": ts}
+                is_new_proj = project_id not in projects or not isinstance(projects.get(project_id), dict)
+                proj_entry = projects.setdefault(
+                    project_id,
+                    {
+                        "project_id": project_id,
+                        "project_name": eff_name,
+                        "workspaces": [],
+                        "workspace_paths": [],
+                        "workspaces_map": {},
+                    },
+                )
+                ws_list = proj_entry.setdefault("workspaces", [])
+                ws_map = proj_entry.setdefault("workspaces_map", {})
+                had_other_ws = any(existing_ws != ws for existing_ws in ws_list)
+                if ws not in ws_list:
+                    ws_list.append(ws)
+                proj_entry["workspace_paths"] = list(ws_list)
+                ws_map[ws] = {"project_name": eff_name, "updated_at": ts}
+
+                if is_new_proj or not str(proj_entry.get("project_name") or "").strip():
+                    proj_entry["project_name"] = eff_name
+                elif explicit_name and not had_other_ws and len(ws_list) == 1 and ws_list[0] == ws:
+                    proj_entry["project_name"] = explicit_name
+                proj_entry["last_seen"] = ts
         return data
 
     return storage.update_json_locked(cfg.PROJECTS_MAP_PATH, storage.empty_projects_map(), _mutate)
@@ -46,8 +68,19 @@ def resolve_project_target(target_workspace: str | None, target_project_id: str 
     if target_project_id:
         proj = (pmap.get("projects") or {}).get(target_project_id) or {}
         ws_list = proj.get("workspaces") or []
-        ws = target_workspace or (ws_list[0] if ws_list else None)
-        return target_project_id, ws, proj.get("project_name") or (os.path.basename(ws) if ws else target_project_id[:8])
+        norm_tws = storage.normalize_path(target_workspace) if target_workspace else None
+        ws = norm_tws or (ws_list[0] if ws_list else None)
+        ws_specific_name = None
+        if norm_tws:
+            ws_specific_name = (
+                ((proj.get("workspaces_map") or {}).get(norm_tws) or {}).get("project_name")
+                or ((pmap.get("workspaces") or {}).get(norm_tws) or {}).get("project_name")
+            )
+        return (
+            target_project_id,
+            ws,
+            ws_specific_name or proj.get("project_name") or (os.path.basename(ws) if ws else target_project_id[:8]),
+        )
 
     if target_workspace:
         norm_ws = storage.normalize_path(target_workspace)
@@ -190,7 +223,7 @@ def count_active_children(reg: dict, root_chat_id: str) -> int:
     for node in (reg.get("nodes") or {}).values():
         if node.get("root_chat_id") != root_chat_id:
             continue
-        if node.get("role") in ("regia", "orchestrator"):
+        if node.get("role") in ("regia", "orchestrator", "director"):
             continue
         if node.get("status") in cfg.ACTIVE_NODE_STATUSES:
             count += 1
@@ -292,9 +325,13 @@ def close_tree_in_registry(root_chat_id: str, archive_now: bool = False, force: 
                 n["updated_at"] = storage.now_iso()
         if archive_now:
             _archive_single_tree(reg, root_chat_id, info)
+        from gm_core import entity_director
+        entity_director.rebuild_protected_repos(reg)
         return reg
 
-    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    from gm_core import entity_director
+    entity_director.write_protected_repos_snapshot(updated)
     return info
 
 
@@ -318,8 +355,12 @@ def gc_closed_trees(max_age_seconds: int = cfg.ARCHIVE_GRACE_SECONDS) -> list[st
                 ap = _archive_single_tree(cur, rid)
                 if ap:
                     archived_paths.append(ap)
+        from gm_core import entity_director
+        entity_director.rebuild_protected_repos(cur)
         return cur
 
-    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    from gm_core import entity_director
+    entity_director.write_protected_repos_snapshot(updated)
     return archived_paths
 

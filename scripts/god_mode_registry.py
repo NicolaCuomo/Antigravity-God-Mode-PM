@@ -20,6 +20,7 @@ from gm_core.alerts_spool import *  # noqa: F401,F403
 from gm_core.tree_registry import *  # noqa: F401,F403
 from gm_core.bridge_locks import *  # noqa: F401,F403
 from gm_core.snapshots import *  # noqa: F401,F403
+from gm_core.entity_director import *  # noqa: F401,F403
 from gm_core.snapshots import _collect_skill_snapshot_files, _is_excluded_deploy_relpath  # noqa: F401
 from gm_core.storage import _backup_corrupt_json_file, _parse_iso_ts, _paths_overlap  # noqa: F401
 from gm_core.tree_registry import _archive_single_tree, _lookup_tree_in_archive, _order_tree_nodes  # noqa: F401

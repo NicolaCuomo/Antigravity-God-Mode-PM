@@ -188,6 +188,11 @@ def cmd_spawn_child(args: argparse.Namespace) -> int:
     parent_node = (reg.get("nodes") or {}).get(parent_id)
     if not parent_node:
         raise ValueError(f"Parent chat '{parent_id}' not found in global Matrioska registry.")
+    if parent_node.get("role") == "director":
+        raise ValueError(
+            "Company Director chats (**D) coordinate *0 Orchestrators via 'director-attach' and 'convoy-create' "
+            "and cannot spawn operational child workstreams directly."
+        )
 
     root_id = parent_node.get("root_chat_id") or parent_id
     tree = (reg.get("trees") or {}).get(root_id) or {}

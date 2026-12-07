@@ -394,6 +394,22 @@ def run_doctor(reg_lib, *, workspace: str | None = None, include_access: bool = 
     if include_access or access_summary["services"] or access_summary["mcp_servers"]:
         checks["access"] = access_summary
 
+    if reg_check.get("ok") and ws_exists:
+        try:
+            from gm_core import entity_director
+            reg_cur = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+            customs = entity_director.check_shared_repo_customs(reg_cur, target_workspace_or_file=ws_abs)
+            checks["repo_customs"] = {
+                "ok": True,
+                "status": customs["status"],
+                "has_shared_repo": customs["has_shared_repo"],
+                "has_dirty_overlap": customs["has_dirty_overlap"],
+                "shared_trees_count": len(customs["shared_trees"]),
+                "overlapping_dirty_files": customs["overlapping_dirty_files"],
+            }
+        except Exception:
+            pass
+
     all_critical_ok = all(
         checks[k]["ok"] for k in ("python", "hooks", "runtime_dir", "registry", "workspace")
     )

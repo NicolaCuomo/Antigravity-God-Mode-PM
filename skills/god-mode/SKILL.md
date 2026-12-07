@@ -2,15 +2,14 @@
 name: god-mode
 description: >-
   Orchestrate complex projects across isolated Antigravity chats in a
-  Matryoshka tree (Orchestrator -> Child -> Grandchild) with Contract-First
-  frontend/backend splits, 3-level PreToolUse policy boundaries (allow/force_ask/deny),
-  short sidebar titles with metadata in annotations.tags, cross-project bridging,
-  rollover handovers, and a live 5-box status bar.
+  Matryoshka hierarchy (Company Director **D -> Orchestrator *0 -> Child *1 -> Grandchild *1.1)
+  with Zero-Leak entity tiers, Convoys, Approval Gates, Multi-Folder Repo Customs,
+  3-level PreToolUse boundaries (allow/force_ask/deny), and a live 5-box status bar.
 ---
 
-# Antigravity God Mode PM (v1.4.0)
+# Antigravity God Mode PM (v2.0.0)
 
-When the user activates **God Mode**, this chat becomes the **Primary Orchestrator** (`*0`) for that single product or project and coordinates isolated child/grandchild chats (`Orchestrator -> Child -> Grandchild`, `MAX_DEPTH = 2`, `MAX_ACTIVE_CHILDREN = 4`), backed by lifecycle hooks, Step 0 environment isolation, short sidebar titles, and `Compact X/3` rollover.
+When the user activates **God Mode**, this chat becomes the **Primary Orchestrator** (`*0`) for that single product or project and coordinates isolated child/grandchild chats (`Orchestrator -> Child -> Grandchild`, `MAX_DEPTH = 2`, `MAX_ACTIVE_CHILDREN = 4`), optionally grouped under a **`**D` Company Director** entity with Convoys, Approval Gates, and Multi-Folder Repo Customs.
 
 > **Language:** Defaults to English; set `"language": "it"` in `~/.gemini/config/god-mode-local.json` (or `setup-local --lang it`) for Italian labels. Rare commands, full domain tables, and recovery steps live in `references/CLI_AND_RECOVERY.md` (read only when needed).
 
@@ -19,27 +18,26 @@ When the user activates **God Mode**, this chat becomes the **Primary Orchestrat
 1. **Preflight & Project Bootstrap (`doctor` / `bootstrap`):** Run `god_mode.py doctor --access --json` when checking setup or validated service logins (`OK` vs `LOGIN_REQUIRED`). For broad multi-workstream software projects, propose native **`/grill-me`** before writing code, or auto-generate a `spec.json` preview via `god_mode.py bootstrap`.
 2. **Code Environment Guard (`env-init`):** If `init` or `plan` returns `environment_setup_required: true`, pause before editing live files and confirm `god_mode.py env-init --mode 3-tier --create-worktrees --apply` (or `2-tier`). `prod_paths` blocks direct edits even from the Orchestrator; release only via `god_mode.py promote --apply`.
 3. **Essential Departments & 4-Line Report:** Open only the 1–3 departments needed now (`frontend`, `backend`, `ai_ml`, `design_media`, `docs_copy`, `devops_infra`, `data_db`, `qa_testing`, `marketing`, `sales`, `operations`, `logistics`, `custom`). Every child reports in 4 lines (`Status 🟢/🟡/❌/✅`, `Done so far`, `Blockers / Decisions`, `Next step`).
-4. **2-Level Hybrid Model:** Use **God Mode** for persistent isolated rooms, model pinning (`pro` vs `flash`), and `PreToolUse` boundaries; use **`/teamwork [skip-interview]`** or **`/swarm`** only inside one already-bounded room.
+4. **Hybrid Context Window Rule:** Use native Antigravity subagents ONLY for 2-minute stateless lookups; keep full **God Mode** child chats for real Frontend/Backend/Media workstreams needing the 5-item status bar, `owned_paths`, and 85% rollover. Use **`/teamwork [skip-interview]`** or **`/swarm`** only inside one already-bounded room.
 
-## 1. Short Titles, Sidebar Hygiene & Dormant Awareness
+## 1. Company Director (`**D`), Convoys & Multi-Folder Repo Customs
 
-- **Short Titles + Searchable `annotations.tags`:** New chats use compact titles (`*0 <Tag> — Orch <Topic>` / `*0 <Tag> — Regia <Topic>`, `*N <Tag> · <Area> — <Topic>`, `*N.M <Tag> · <Area> — <Topic>`, with `R2`/`R3` on rollover) while `gm`, `tag:<ProjectTag>`, `role:...`, `domain:...`, `seq:...`, `date:...` live in `annotations.tags`. Legacy `[GM | ...]` titles remain fully recognized.
-- **Native Links & `done`:** Keep only the active Orchestrator pinned (`pinned: true`). Archive finished children with `god_mode.py done --chat-id <id> --summary "..."`. Surface active threads via `god_mode.py active-links --live-titles` using clickable `[Title](conversation://<id>)` links and 4 symbols only (`🟢`, `🟡`, `❌`, `✅`).
-- **Passive Restart Dormancy (Zero Timers):** Never start background `schedule` timers. If `ANTIGRAVITY_LS_ADDRESS` changes across restarts, idle rooms are passively marked `dormant_after_restart`, and dispatches to a dormant Orchestrator trigger an immediate desktop notification.
-- **Major Release Cards:** For substantive milestone closures only, write 4 concise cards (`1_Incarico`, `2_Briefing`, `3_Avanzamento`, `4_Consegna`).
+- **Company Director & Zero-Leak Tiers:** Group multiple `*0` Orchestrators under one entity (`director-init`, `director-attach`, title `**D <EntityTag> — Director <EntityName>`). Directors coordinate `*0` Regie (never write repo code or `spawn` operational children), and `public_oss` never mixes with `enterprise_client`.
+- **Approval Gates & Convoys:** Entity gates (`spend`, `deploy`, `client_comm`) start locked; live deploys stay blocked until `director-gate --gate deploy --state unlocked`. Coordinate cross-Regia handoffs within the same entity via `convoy-create` and `convoy-advance`, and audit shared Git worktrees/dirty overlaps via `refinery-check`.
+- **Short Titles + Native Links:** Chats use compact titles (`**D`, `*0 <Tag> — Orch <Topic>`, `*N <Tag> · <Area> — <Topic>`, `*N.M`, `R2`/`R3`) with searchable `annotations.tags`. Surface links via `god_mode.py active-links --live-titles` (`🟢`, `🟡`, `❌`, `✅`); never start background `schedule` timers. For substantive milestone closures only, write 4 concise cards (`1_Incarico`, `2_Briefing`, `3_Avanzamento`, `4_Consegna`).
 
 ## 2. 3-Level Hook Boundaries (`allow` / `force_ask` / `deny`)
 
-- **Child Perimeter (`PreToolUse`):**
-  - `"deny"`: writes outside `owned_paths`, `prod_paths` mutations (all chats including Orchestrator), `.env*` / key / credentials reads (`read_file` or shell) and secret literals in writes, shared root manifests, and child mutative Git/deploy commands (auto-handoff via `send_message` / `bridge-send` + `done`).
-  - `"force_ask"`: ambiguous child shell commands (inline interpreters, package installs, complex pipelines) trigger Antigravity's native confirmation UI with an explicit `reason`. Mutative `PreToolUse` exceptions fail-safe to `"force_ask"`, while other lifecycle events remain fail-open and log to `hook_errors.log`.
+- **Perimeters (`PreToolUse`):**
+  - `"deny"`: Director repo writes or child spawns; locked `deploy` entity gate; child writes outside `owned_paths`; `prod_paths` mutations; `.env*`/key/credentials reads and secret literals in writes; shared root manifests; child mutative Git/deploy commands.
+  - `"force_ask"`: unregistered chat edits inside an active tree's `protected_repos.json` `prod_paths`; ambiguous child shell commands; mutative `PreToolUse` validation errors (other events fail-open to `hook_errors.log`).
   - `"allow"`: verified reads/writes inside `owned_paths` and safe read-only/test commands.
-- **Orchestrator Gate:** `git commit`/deploy in the Orchestrator waits until heavy-coding children are `DONE`/`ARCHIVED` and `god_mode.py verify-integration` passes.
+- **Orchestrator Gate:** `git commit`/deploy in `*0` waits until heavy-coding children are `DONE`/`ARCHIVED`, `verify-integration` passes, and any entity `deploy` gate is unlocked.
 
 ## 3. Status Bar, `CARTELLA SPOSTATA` & Context Rollover
 
-- **5-Box Status Bar (`scripts/update_status_bar.py`):** Renders `Compact X/3`, memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` and `hook_errors.log` alert banners, and `CARTELLA SPOSTATA` / `FOLDER MOVED` (instead of `ROTTO`/`BROKEN`) with a 1-line **File -> Open Folder** hint when a workspace directory moved.
-- **Rollover Thresholds:** Coding domains allow max `1` `/compact` to finish a small task and roll over at the 2nd fill (or `>=80%` with `1` compact); non-coding domains warn at `2/3` and roll over by `3/3`. Preserve `owned_paths` and unread bridge messages across `R1 -> R2 -> ...`.
+- **5-Box Status Bar (`scripts/update_status_bar.py`):** Renders `Compact X/3`, memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` and `hook_errors.log` banners, and `CARTELLA SPOSTATA` / `FOLDER MOVED` with a 1-line **File -> Open Folder** hint when a folder moved.
+- **Rollover Thresholds:** Coding domains allow max `1` `/compact` and roll over at the 2nd fill (or `>=80%` with `1` compact); non-coding domains warn at `2/3` and roll over by `3/3`, preserving `owned_paths` and unread bridge messages across `R1 -> R2 -> ...`.
 
 ## 4. Essential CLI (`scripts/god_mode.py`)
 
@@ -51,8 +49,12 @@ python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/gm_<name>" --mo
 python3 scripts/god_mode.py plan --state-dir "<ARTIFACT_DIR>/gm_<name>" --spec "<ARTIFACT_DIR>/gm_<name>/spec.json"
 python3 scripts/god_mode.py spawn --state-dir "<ARTIFACT_DIR>/gm_<name>"
 python3 scripts/god_mode.py spawn-child --parent "<id>" --title "<Topic>" --domain frontend --owned-paths "<path>"
+python3 scripts/god_mode.py director-init --entity-name "Acme Corp" --tier enterprise_client --attach-roots "<root_id>"
+python3 scripts/god_mode.py director-attach --entity-id ent-acme-corp --root-id "<root_id>"
+python3 scripts/god_mode.py director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Approved"
+python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "API Sync" --from-root "<r1>" --to-root "<r2>"
+python3 scripts/god_mode.py refinery-check --json
 python3 scripts/god_mode.py active-links --live-titles
-python3 scripts/god_mode.py check --state-dir "<ARTIFACT_DIR>/gm_<name>" --live-titles --json
 python3 scripts/god_mode.py rollover --state-dir "<ARTIFACT_DIR>/gm_<name>" --workstream "<slug>"
 python3 scripts/god_mode.py done --chat-id "<id>" --summary "<result>"
 python3 scripts/god_mode.py verify-integration --command "<test_cmd>"

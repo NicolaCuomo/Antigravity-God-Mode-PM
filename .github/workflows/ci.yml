@@ -31,14 +31,17 @@ jobs:
       - name: Syntax check all Python files
         shell: bash
         run: |
-          python -B -m py_compile scripts/*.py scripts/gm_core/*.py tests/*.py
+          shopt -s nullglob
+          python -B -m py_compile scripts/*.py scripts/gm_core/*.py tests/*.py ui_plugin/*.py
 
       - name: Run unit and E2E test suite
+        shell: bash
         env:
           GOD_MODE_NOTIFY_BACKEND: noop
         run: |
           python -B -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Run Zero-Leak security audit
+        shell: bash
         run: |
           python -B scripts/security_audit.py --json

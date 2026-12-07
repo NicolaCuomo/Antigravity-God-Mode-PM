@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Company Director</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700&display=swap');
+
+  :root {
+    --bg: #0B111E;
+    --surface: #162032;
+    --surface-hover: #1D2B44;
+    --surface-active: #1E3252;
+    --border: rgba(255, 255, 255, 0.11);
+    --accent: #0984E3;
+    --accent-bright: #38BDF8;
+    --green: #10B981;
+    --amber: #F59E0B;
+    --red: #EF4444;
+    --text: #F8FAFC;
+    --muted: #94A3B8;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Montserrat', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    padding: 16px;
+    min-height: 100vh;
+    max-width: 560px;
+    margin: 0 auto;
+  }
+
+  .pane-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 12px;
+  }
+
+  .pane-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .pane-sub {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .audio-btn {
+    background: rgba(9, 132, 227, 0.2);
+    color: #E0F2FE;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .audio-btn.off {
+    background: var(--surface);
+    color: var(--muted);
+    border-color: var(--border);
+  }
+
+  .entity-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .entity-tabs.single {
+    grid-template-columns: 1fr;
+  }
+
+  .entity-tab {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    text-align: left;
+    color: var(--text);
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .entity-tab:hover {
+    background: var(--surface-hover);
+  }
+
+  .entity-tab.active {
+    background: var(--surface-active);
+    border-color: var(--accent-bright);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+  }
+
+  .entity-tab-name {
+    font-size: 13px;
+    font-weight: 700;
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .entity-tab-meta {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 3px;
+    display: block;
+  }
+
+  .voice-bar {
+    background: var(--surface);
+    border: 1px solid rgba(56, 189, 248, 0.38);
+    border-radius: 10px;
+    padding: 11px 13px;
+    margin-bottom: 14px;
+  }
+
+  .voice-bar-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent-bright);
+    margin-bottom: 4px;
+  }
+
+  .voice-bar-text {
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text);
+  }
+
+  .section-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 14px 0 7px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 13px;
+    margin-bottom: 9px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .card:hover {
+    background: var(--surface-hover);
+    border-color: rgba(56, 189, 248, 0.5);
+  }
+
+  .card.selected {
+    border-color: var(--accent-bright);
+    background: var(--surface-active);
+  }
+
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+  .dot.red { background: var(--red); }
+  .dot.blue { background: var(--accent-bright); }
+
+  .card-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .open-link {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .open-link:hover {
+    border-color: var(--accent-bright);
+    background: rgba(9, 132, 227, 0.25);
+  }
+
+  .card-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 5px;
+    line-height: 1.4;
+  }
+
+  .mem-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 9px;
+  }
+
+  .mem-track {
+    flex: 1;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.09);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .mem-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.25s ease;
+  }
+  .mem-fill.green { background: var(--green); }
+  .mem-fill.amber { background: var(--amber); }
+  .mem-fill.red { background: var(--red); }
+
+  .mem-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted);
+    min-width: 86px;
+    text-align: right;
+  }
+
+  .workers-strip {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 11.5px;
+    color: #CBD5E1;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .gate-btn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #FDE68A;
+    border: 1px solid rgba(245, 158, 11, 0.6);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .gate-btn.unlocked {
+    background: rgba(16, 185, 129, 0.18);
+    color: #A7F3D0;
+    border-color: rgba(16, 185, 129, 0.65);
+  }
+
+  .gate-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .dogana-card.warn {
+    border-color: rgba(245, 158, 11, 0.65);
+  }
+
+  .dogana-card.ok {
+    border-color: rgba(16, 185, 129, 0.6);
+  }
+
+  .empty-state {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 14px;
+    text-align: left;
+  }
+
+  .zero-leak-note {
+    margin-top: 12px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--muted);
+  }
+</style>
+</head>
+<body>
+
+  <div class="pane-header">
+    <div>
+      <div class="pane-title">Company Director</div>
+      <div class="pane-sub" id="paneSub">Pannello laterale nativo Antigravity</div>
+    </div>
+    <button id="audioBtn" class="audio-btn" type="button">Audio: ON</button>
+  </div>
+
+  <div class="entity-tabs" id="entityTabs"></div>
+
+  <div class="voice-bar">
+    <div class="voice-bar-label" id="voiceLabel">Company Director</div>
+    <div class="voice-bar-text" id="voiceText">Caricamento stato live delle Regie in corso...</div>
+  </div>
+
+  <div id="contentArea"></div>
+
+  <div class="zero-leak-note" id="zeroLeakNote">Muro Zero-Leak attivo tra aziende diverse — Zero consumi in pausa</div>
+
+<script>
+(() => {
+  const POLL_MS = 3000;
+
+  const I18N = {
+    it: {
+      paneSub: 'Pannello laterale nativo Antigravity',
+      voiceDefaultTitle: 'Guida Vocale Pronta',
+      voiceDefaultText: 'Clicca su una Regia, su un pacco tracciato, su un cancello o sulla Dogana per ascoltare cosa succede in questo momento.',
+      secDirector: '1. Stanza Capo (Director)',
+      secRegie: '2. Regie Collegate e Memoria',
+      secConvoysGates: '3. Pacchi tra Regie e Cancelli',
+      secCustoms: '4. Dogana Codice su Tutte le Cartelle',
+      openChat: 'Vai alla Chat',
+      noRegieTitle: 'Nessuna Regia collegata',
+      noRegieSub: 'Avvia una Regia God Mode o collegala a questo Director per monitorarne la memoria.',
+      noConvoysTitle: 'Nessun pacco in viaggio tra le Regie',
+      noConvoysSub: 'I passaggi tracciati tra Regie diverse compariranno qui in tempo reale.',
+      noConvoysVoice: 'Al momento non ci sono pacchi in transito tra le Regie di questa entità.',
+      standaloneGateTitle: 'Cancelli Director (Modalità Autonoma)',
+      standaloneGateSub: 'Inizializza un Company Director per attivare i cancelli bloccabili su rilascio, spese e comunicazioni.',
+      standaloneGateVoice: 'Queste Regie sono in modalità autonoma: avvia director-init per abilitare i cancelli di approvazione per entità.',
+      gateBlocked: 'Bloccato',
+      gateAuthorized: 'Autorizzato',
+      emptyTitle: 'Nessuna Regia o Entità attiva',
+      emptySub: 'Avvia God Mode in una conversazione Antigravity: le Regie attive e le schede Company Director compariranno automaticamente qui.',
+      emptyVoice: 'Al momento non ci sono Regie attive registrate.',
+      footerNote: 'Muro Zero-Leak attivo tra aziende diverse — Zero consumi in pausa',
+      speechLang: 'it-IT',
+    },
+    en: {
+      paneSub: 'Native Antigravity right side-panel',
+      voiceDefaultTitle: 'Voice Guide Ready',
+      voiceDefaultText: 'Click any Orchestrator, tracked Convoy, approval Gate, or Customs card to hear a live summary.',
+      secDirector: '1. Director Room',
+      secRegie: '2. Linked Orchestrators & Memory',
+      secConvoysGates: '3. Cross-Orchestrator Convoys & Gates',
+      secCustoms: '4. Multi-Folder Repository Customs',
+      openChat: 'Open Chat',
+      noRegieTitle: 'No linked Orchestrators',
+      noRegieSub: 'Start a God Mode Orchestrator or link it to this Director to monitor its Context Window.',
+      noConvoysTitle: 'No Convoys currently in transit',
+      noConvoysSub: 'Tracked cross-orchestrator handoff packages appear here automatically.',
+      noConvoysVoice: 'There are currently no tracked convoys in transit for this entity.',
+      standaloneGateTitle: 'Director Gates (Standalone Mode)',
+      standaloneGateSub: 'Initialize a Company Director to enable interactive deploy, spend, and communication gates.',
+      standaloneGateVoice: 'These Orchestrators are running in standalone mode: run director-init to enable entity approval gates.',
+      gateBlocked: 'Locked',
+      gateAuthorized: 'Authorized',
+      emptyTitle: 'No active Entities or Orchestrators',
+      emptySub: 'Activate God Mode in any Antigravity chat: active Orchestrators and Company Director tabs appear here automatically.',
+      emptyVoice: 'There are currently no active Orchestrators in the registry.',
+      footerNote: 'Zero-Leak boundary active across entities — Zero background drain when hidden',
+      speechLang: 'en-US',
+    },
+  };
+
+  const rawSearch =
+    (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' &&
+      window.__ANTIGRAVITY_SIDECAR_SEARCH__) ||
+    window.location.search ||
+    '';
+  const urlParams = new URLSearchParams(rawSearch);
+  const forcedLang = (urlParams.get('lang') || '').trim().toLowerCase();
+
+  const state = {
+    lang: forcedLang === 'en' ? 'en' : 'it',
+    audioOn: true,
+    snapshot: null,
+    currentEntityId: null,
+    userSelectedEntity: false,
+    selectedCardId: '',
+    voiceInitialized: false,
+    lastRenderSig: '',
+    pollInFlight: false,
+    gateInFlight: false,
+  };
+
+  const audioBtn = document.getElementById('audioBtn');
+  const paneSub = document.getElementById('paneSub');
+  const entityTabs = document.getElementById('entityTabs');
+  const voiceLabel = document.getElementById('voiceLabel');
+  const voiceText = document.getElementById('voiceText');
+  const contentArea = document.getElementById('contentArea');
+  const zeroLeakNote = document.getElementById('zeroLeakNote');
+
+  const esc = (val) =>
+    String(val ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[ch]));
+
+  function t() {
+    return I18N[state.lang] || I18N.en;
+  }
+
+  function currentConversationId() {
+    return window.sidecar?.conversationId || urlParams.get('conversationId') || '';
+  }
+
+  function sidecarFetch(path, init) {
+    const fn = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : window.fetch.bind(window);
+    return fn(path, init);
+  }
+
+  function isPanelVisible() {
+    if (document.visibilityState !== 'visible' || document.hidden) return false;
+    if (window.sidecar && (window.innerWidth === 0 || window.innerHeight === 0)) return false;
+    return true;
+  }
+
+  function pickPreferredVoice(langCode) {
+    if (!('speechSynthesis' in window)) return null;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const prefix = langCode.toLowerCase().slice(0, 2);
+    const matching = voices.filter((v) => String(v.lang || '').toLowerCase().startsWith(prefix));
+    if (prefix === 'it') {
+      return (
+        matching.find((v) => /alice|federica|luca|paola|premium|enhanced/i.test(v.name)) ||
+        matching[0] ||
+        null
+      );
+    }
+    return (
+      matching.find((v) => /samantha|ava|allison|alex|daniel|karen|serena|premium|enhanced/i.test(v.name)) ||
+      matching[0] ||
+      null
+    );
+  }
+
+  function speak(label, text, { silent = false } = {}) {
+    if (label) voiceLabel.textContent = label;
+    if (text) voiceText.textContent = text;
+    if (silent || !state.audioOn || !('speechSynthesis' in window) || !text) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const langCode = t().speechLang;
+    u.lang = langCode;
+    const preferred = pickPreferredVoice(langCode);
+    if (preferred) u.voice = preferred;
+    window.speechSynthesis.speak(u);
+  }
+
+  function openConversationLink(chatId, event) {
+    if (!chatId) return;
+    if (window.sidecar?.ui?.toggleConversation) {
+      if (event) event.preventDefault();
+      window.sidecar.ui.toggleConversation(chatId);
+    }
+  }
+
+  function syncStaticChrome() {
+    const tr = t();
+    document.documentElement.lang = state.lang;
+    paneSub.textContent = tr.paneSub;
+    zeroLeakNote.textContent = tr.footerNote;
+    if (!state.voiceInitialized) {
+      voiceLabel.textContent = tr.voiceDefaultTitle;
+      voiceText.textContent = tr.voiceDefaultText;
+    }
+  }
+
+  function resolveCurrentEntity(entities, suggestedId) {
+    if (!Array.isArray(entities) || entities.length === 0) {
+      state.currentEntityId = null;
+      return null;
+    }
+    if (state.userSelectedEntity && state.currentEntityId) {
+      const kept = entities.find((e) => e.entity_id === state.currentEntityId);
+      if (kept) return kept;
+    }
+    if (suggestedId) {
+      const suggested = entities.find((e) => e.entity_id === suggestedId);
+      if (suggested) {
+        state.currentEntityId = suggested.entity_id;
+        return suggested;
+      }
+    }
+    if (state.currentEntityId) {
+      const existing = entities.find((e) => e.entity_id === state.currentEntityId);
+      if (existing) return existing;
+    }
+    state.currentEntityId = entities[0].entity_id;
+    return entities[0];
+  }
+
+  function renderTabs(entities) {
+    if (!Array.isArray(entities) || entities.length === 0) {
+      entityTabs.innerHTML = '';
+      entityTabs.className = 'entity-tabs single';
+      return;
+    }
+    entityTabs.className = entities.length === 1 ? 'entity-tabs single' : 'entity-tabs';
+    entityTabs.innerHTML = entities
+      .map((ent) => {
+        const isActive = ent.entity_id === state.currentEntityId;
+        return `
+          <button
+            class="entity-tab ${isActive ? 'active' : ''}"
+            type="button"
+            data-entity-tab="${esc(ent.entity_id)}"
+          >
+            <span class="entity-tab-name">${esc(ent.entity_name)}</span>
+            <span class="entity-tab-meta">${esc(ent.tab_meta)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    entityTabs.querySelectorAll('[data-entity-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextId = btn.getAttribute('data-entity-tab');
+        if (!nextId) return;
+        state.currentEntityId = nextId;
+        state.userSelectedEntity = true;
+        state.selectedCardId = '';
+        state.lastRenderSig = '';
+        renderAll();
+        const chosen = (state.snapshot?.entities || []).find((e) => e.entity_id === nextId);
+        if (chosen) {
+          state.voiceInitialized = true;
+          speak(chosen.welcome_title, chosen.welcome_voice);
+        }
+      });
+    });
+  }
+
+  function renderEntityContent(ent) {
+    const tr = t();
+    if (!ent) {
+      contentArea.innerHTML = `
+        <div class="empty-state card" data-card-id="empty" data-speak-label="${esc(tr.emptyTitle)}" data-speak-text="${esc(tr.emptyVoice)}">
+          <div class="card-name">${esc(tr.emptyTitle)}</div>
+          <div class="card-sub">${esc(tr.emptySub)}</div>
+        </div>
+      `;
+      bindCardInteractions(null);
+      return;
+    }
+
+    const dir = ent.director || {};
+    const dirMem = dir.memory || { pct: 0, color: 'green', text: '0%' };
+    const dirChatBtn = dir.chat_id
+      ? `<a class="open-link" href="${esc(dir.link)}" data-open-chat="${esc(dir.chat_id)}">${esc(tr.openChat)}</a>`
+      : '';
+
+    const regieList = Array.isArray(ent.regie) ? ent.regie : [];
+    const regieHtml =
+      regieList.length > 0
+        ? regieList
+            .map((r) => {
+              const rMem = r.memory || { pct: 0, color: 'green', text: '0%' };
+              const cardId = `regia:${r.root_chat_id || r.chat_id}`;
+              const chatBtn = r.chat_id
+                ? `<a class="open-link" href="${esc(r.link)}" data-open-chat="${esc(r.chat_id)}">${esc(tr.openChat)}</a>`
+                : '';
+              return `
+                <div
+                  class="card ${state.selectedCardId === cardId ? 'selected' : ''}"
+                  data-card-id="${esc(cardId)}"
+                  data-speak-label="${esc(r.name)}"
+                  data-speak-text="${esc(r.voice)}"
+                >
+                  <div class="card-top">
+                    <div class="title-row">
+                      <span class="dot ${esc(r.dot || 'green')}"></span>
+                      <span class="card-name">${esc(r.name)}</span>
+                    </div>
+                    ${chatBtn}
+                  </div>
+                  <div class="card-sub">${esc(r.folder_label)}</div>
+                  <div class="mem-row">
+                    <div class="mem-track"><div class="mem-fill ${esc(rMem.color || 'green')}" style="width:${Number(rMem.pct) || 0}%"></div></div>
+                    <div class="mem-label">${esc(rMem.text)}</div>
+                  </div>
+                  <div class="workers-strip">
+                    <span>${esc(r.workers_label)}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')
+        : `
+          <div class="card" data-card-id="no-regie" data-speak-label="${esc(tr.noRegieTitle)}" data-speak-text="${esc(tr.noRegieSub)}">
+            <div class="card-name">${esc(tr.noRegieTitle)}</div>
+            <div class="card-sub">${esc(tr.noRegieSub)}</div>
+          </div>
+        `;
+
+    const convoysList = Array.isArray(ent.convoys) ? ent.convoys : [];
+    const convoysHtml =
+      convoysList.length > 0
+        ? convoysList
+            .map((c, idx) => {
+              const cardId = `convoy:${c.convoy_id || idx}`;
+              return `
+                <div
+                  class="card ${state.selectedCardId === cardId ? 'selected' : ''}"
+                  data-card-id="${esc(cardId)}"
+                  data-speak-label="${esc(c.title)}"
+                  data-speak-text="${esc(c.voice)}"
+                >
+                  <div class="card-name">${esc(c.title)}</div>
+                  <div class="card-sub">${esc(c.step)}</div>
+                </div>
+              `;
+            })
+            .join('')
+        : `
+          <div
+            class="card ${state.selectedCardId === 'convoy:empty' ? 'selected' : ''}"
+            data-card-id="convoy:empty"
+            data-speak-label="${esc(tr.noConvoysTitle)}"
+            data-speak-text="${esc(tr.noConvoysVoice)}"
+          >
+            <div class="card-name">${esc(tr.noConvoysTitle)}</div>
+            <div class="card-sub">${esc(tr.noConvoysSub)}</div>
+          </div>
+        `;
+
+    const gatesList = Array.isArray(ent.gates_list) ? ent.gates_list : [];
+    const gatesHtml =
+      gatesList.length > 0
+        ? gatesList
+            .map((g) => {
+              const cardId = `gate:${g.key}`;
+              const gateSub = g.locked ? g.sub_locked : g.sub_unlocked;
+              const gateVoice = g.locked ? g.voice_locked : g.voice_unlocked;
+              const btnLabel = g.locked ? tr.gateBlocked : tr.gateAuthorized;
+              const btnCls = g.locked ? 'gate-btn' : 'gate-btn unlocked';
+              return `
+                <div
+                  class="card ${state.selectedCardId === cardId ? 'selected' : ''}"
+                  data-card-id="${esc(cardId)}"
+                  data-speak-label="${esc(g.title)}"
+                  data-speak-text="${esc(gateVoice)}"
+                >
+                  <div class="card-top">
+                    <span class="card-name">${esc(g.title)}</span>
+                    <button
+                      type="button"
+                      class="${btnCls}"
+                      data-toggle-gate="${esc(g.key)}"
+                      data-entity-id="${esc(ent.entity_id)}"
+                      ${g.editable === false || state.gateInFlight ? 'disabled' : ''}
+                    >${esc(btnLabel)}</button>
+                  </div>
+                  <div class="card-sub">${esc(gateSub)}</div>
+                </div>
+              `;
+            })
+            .join('')
+        : `
+          <div
+            class="card ${state.selectedCardId === 'gate:standalone' ? 'selected' : ''}"
+            data-card-id="gate:standalone"
+            data-speak-label="${esc(tr.standaloneGateTitle)}"
+            data-speak-text="${esc(tr.standaloneGateVoice)}"
+          >
+            <div class="card-name">${esc(tr.standaloneGateTitle)}</div>
+            <div class="card-sub">${esc(tr.standaloneGateSub)}</div>
+          </div>
+        `;
+
+    const customs = ent.customs || { status: 'ok', title: '', sub: '', voice: '' };
+    const customsStatus = customs.status === 'warn' ? 'warn' : 'ok';
+    const customsDot = customsStatus === 'warn' ? 'amber' : 'green';
+    const directorCardId = `director:${ent.entity_id}`;
+    const customsCardId = `customs:${ent.entity_id}`;
+
+    contentArea.innerHTML = `
+      <div class="section-label">${esc(tr.secDirector)}</div>
+      <div
+        class="card ${state.selectedCardId === directorCardId ? 'selected' : ''}"
+        data-card-id="${esc(directorCardId)}"
+        data-speak-label="${esc(dir.name)}"
+        data-speak-text="${esc(dir.voice)}"
+      >
+        <div class="card-top">
+          <div class="title-row">
+            <span class="dot blue"></span>
+            <span class="card-name">${esc(dir.name)}</span>
+          </div>
+          ${dirChatBtn}
+        </div>
+        <div class="card-sub">${esc(dir.goal)}</div>
+        <div class="mem-row">
+          <div class="mem-track"><div class="mem-fill ${esc(dirMem.color || 'green')}" style="width:${Number(dirMem.pct) || 0}%"></div></div>
+          <div class="mem-label">${esc(dirMem.text)}</div>
+        </div>
+      </div>
+
+      <div class="section-label">${esc(tr.secRegie)}</div>
+      ${regieHtml}
+
+      <div class="section-label">${esc(tr.secConvoysGates)}</div>
+      ${convoysHtml}
+      ${gatesHtml}
+
+      <div class="section-label">${esc(tr.secCustoms)}</div>
+      <div
+        class="card dogana-card ${customsStatus} ${state.selectedCardId === customsCardId ? 'selected' : ''}"
+        data-card-id="${esc(customsCardId)}"
+        data-speak-label="${esc(customs.title)}"
+        data-speak-text="${esc(customs.voice)}"
+      >
+        <div class="title-row">
+          <span class="dot ${customsDot}"></span>
+          <span class="card-name">${esc(customs.title)}</span>
+        </div>
+        <div class="card-sub">${esc(customs.sub)}</div>
+      </div>
+    `;
+
+    bindCardInteractions(ent);
+  }
+
+  function bindCardInteractions(ent) {
+    contentArea.querySelectorAll('[data-open-chat]').forEach((link) => {
+      link.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const cid = link.getAttribute('data-open-chat');
+        openConversationLink(cid, e);
+      });
+    });
+
+    contentArea.querySelectorAll('.card[data-speak-text]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const cid = card.getAttribute('data-card-id') || '';
+        state.selectedCardId = cid;
+        contentArea.querySelectorAll('.card').forEach((c) => c.classList.remove('selected'));
+        card.classList.add('selected');
+        state.voiceInitialized = true;
+        speak(card.getAttribute('data-speak-label'), card.getAttribute('data-speak-text'));
+      });
+    });
+
+    contentArea.querySelectorAll('[data-toggle-gate]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (state.gateInFlight) return;
+        const gateKey = btn.getAttribute('data-toggle-gate') || '';
+        const entityId = btn.getAttribute('data-entity-id') || (ent && ent.entity_id) || '';
+        if (!entityId || !gateKey) return;
+        await handleToggleGate(entityId, gateKey);
+      });
+    });
+  }
+
+  function renderAll() {
+    syncStaticChrome();
+    const entities = state.snapshot?.entities || [];
+    const current = resolveCurrentEntity(entities, state.snapshot?.active_entity_id);
+    const sig = JSON.stringify({
+      lang: state.lang,
+      currentEntityId: state.currentEntityId,
+      gateInFlight: state.gateInFlight,
+      entities,
+    });
+    if (sig === state.lastRenderSig) return;
+    state.lastRenderSig = sig;
+
+    renderTabs(entities);
+    renderEntityContent(current);
+  }
+
+  async function handleToggleGate(entityId, gateKey) {
+    state.gateInFlight = true;
+    state.selectedCardId = `gate:${gateKey}`;
+    try {
+      const qs = new URLSearchParams({
+        entityId,
+        gateKey,
+        ...(forcedLang ? { lang: forcedLang } : {}),
+        ...(currentConversationId() ? { conversationId: currentConversationId() } : {}),
+      }).toString();
+
+      const res = await sidecarFetch(`/api/gate?${qs}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityId, gateKey }),
+      });
+      if (!res.ok) throw new Error(`/api/gate HTTP ${res.status}`);
+      const payload = await res.json();
+      if (payload && payload.snapshot) {
+        applySnapshot(payload.snapshot);
+      } else {
+        await pollDirector(false);
+      }
+      const updatedEnt = (state.snapshot?.entities || []).find((x) => x.entity_id === entityId);
+      const updatedGate = (updatedEnt?.gates_list || []).find((g) => g.key === gateKey);
+      if (updatedGate) {
+        state.voiceInitialized = true;
+        speak(
+          updatedGate.title,
+          updatedGate.locked ? updatedGate.voice_locked : updatedGate.voice_unlocked,
+        );
+      }
+    } catch (err) {
+      console.warn('Gate toggle failed:', err);
+    } finally {
+      state.gateInFlight = false;
+      state.lastRenderSig = '';
+      renderAll();
+    }
+  }
+
+  function applySnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    if (forcedLang === 'it' || forcedLang === 'en') {
+      state.lang = forcedLang;
+    } else if (snap.language === 'it' || snap.language === 'en') {
+      state.lang = snap.language;
+    }
+    state.snapshot = snap;
+    if (!state.voiceInitialized) {
+      const firstEnt = resolveCurrentEntity(snap.entities || [], snap.active_entity_id);
+      if (firstEnt) {
+        voiceLabel.textContent = firstEnt.welcome_title;
+        voiceText.textContent = t().voiceDefaultText;
+      } else {
+        voiceLabel.textContent = t().voiceDefaultTitle;
+        voiceText.textContent = t().emptyVoice;
+      }
+    }
+    renderAll();
+  }
+
+  async function pollDirector(isBackgroundTick = false) {
+    if (state.pollInFlight) return;
+    if (isBackgroundTick && !isPanelVisible()) return;
+    state.pollInFlight = true;
+    try {
+      const q = new URLSearchParams();
+      const conv = currentConversationId();
+      if (conv) q.set('conversationId', conv);
+      if (forcedLang === 'it' || forcedLang === 'en') q.set('lang', forcedLang);
+      const url = `/api/director${q.toString() ? `?${q.toString()}` : ''}`;
+      const init = isBackgroundTick
+        ? { method: 'GET', headers: { 'X-Sidecar-Background-Poll': '1' } }
+        : { method: 'GET' };
+      const res = await sidecarFetch(url, init);
+      if (!res.ok) throw new Error(`/api/director HTTP ${res.status}`);
+      const snap = await res.json();
+      applySnapshot(snap);
+    } catch (err) {
+      console.warn('Director poll warning:', err);
+    } finally {
+      state.pollInFlight = false;
+    }
+  }
+
+  audioBtn.addEventListener('click', () => {
+    state.audioOn = !state.audioOn;
+    audioBtn.textContent = state.audioOn ? 'Audio: ON' : 'Audio: OFF';
+    audioBtn.classList.toggle('off', !state.audioOn);
+    if (!state.audioOn && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (isPanelVisible()) {
+      pollDirector(false);
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (isPanelVisible() && !state.snapshot) {
+      pollDirector(false);
+    }
+  });
+
+  setInterval(() => {
+    if (isPanelVisible()) {
+      pollDirector(true);
+    }
+  }, POLL_MS);
+
+  syncStaticChrome();
+  pollDirector(false);
+})();
+</script>
+</body>
+</html>

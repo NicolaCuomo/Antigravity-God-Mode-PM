@@ -459,8 +459,59 @@ def cmd_active_links(args: argparse.Namespace) -> int:
     if title_updates or archived_in_ide or (live_titles and state_dirs_hint):
         _, map_synced = ops._sync_live_titles_and_map(title_updates, archived_in_ide, state_dirs_hint)
 
+    peer_ctx = None
+    is_regia_caller = (not caller_node) or caller_node.get("role") in ("regia", "orchestrator")
+    if tree and tree.get("entity_id") and is_regia_caller:
+        from gm_core.entity_director import get_entity_peer_context
+        peer_ctx = get_entity_peer_context(reg, tree["root_chat_id"])
+        if peer_ctx:
+            existing_ids = {it["chat_id"] for it in items}
+            if peer_ctx.get("director"):
+                d = peer_ctx["director"]
+                d_lbl = _safe_md_link_label(d["title"])
+                d_link = f"[{d_lbl}](conversation://{d['chat_id']})"
+                d_line = f"- {d['status_emoji']} {d_link} (Company Director)"
+                md_lines.append(d_line)
+                if d["chat_id"] not in existing_ids:
+                    existing_ids.add(d["chat_id"])
+                    items.append({
+                        "chat_id": d["chat_id"],
+                        "title": d["title"],
+                        "title_source": "registry",
+                        "role": "director",
+                        "relation": "director",
+                        "seq_label": "**D",
+                        "status": d["status"],
+                        "status_emoji": d["status_emoji"],
+                        "markdown_link": d_link,
+                        "markdown_line": d_line,
+                    })
+            for sr in peer_ctx.get("sister_regie") or []:
+                s_lbl = _safe_md_link_label(sr["title"])
+                s_link = f"[{s_lbl}](conversation://{sr['chat_id']})"
+                s_line = f"- {sr['status_emoji']} {s_link} (Sister Orchestrator)"
+                md_lines.append(s_line)
+                if sr["chat_id"] not in existing_ids:
+                    existing_ids.add(sr["chat_id"])
+                    items.append({
+                        "chat_id": sr["chat_id"],
+                        "root_chat_id": sr["root_chat_id"],
+                        "title": sr["title"],
+                        "title_source": "registry",
+                        "role": "regia",
+                        "relation": "sister_regia",
+                        "seq_label": "*0",
+                        "status": sr["status"],
+                        "status_emoji": sr["status_emoji"],
+                        "markdown_link": s_link,
+                        "markdown_line": s_line,
+                    })
+            for cv in peer_ctx.get("open_convoys") or []:
+                step_sfx = f" — {cv['step_note']}" if cv.get("step_note") else ""
+                md_lines.append(f"- 🟢 Convoy {cv['convoy_id']} [{cv['status']}]: {cv['title']}{step_sfx}")
+
     if args.json:
-        print(json.dumps({
+        out_payload = {
             "chat_id": cid,
             "root_chat_id": (tree or {}).get("root_chat_id"),
             "count": len(items),
@@ -469,7 +520,13 @@ def cmd_active_links(args: argparse.Namespace) -> int:
             "map_synced": map_synced,
             "items": items,
             "markdown": "\n".join(md_lines),
-        }, ensure_ascii=False, indent=2))
+        }
+        if peer_ctx is not None:
+            out_payload["entity_id"] = peer_ctx["entity_id"]
+            out_payload["director"] = peer_ctx.get("director")
+            out_payload["sister_regie"] = peer_ctx.get("sister_regie") or []
+            out_payload["open_convoys"] = peer_ctx.get("open_convoys") or []
+        print(json.dumps(out_payload, ensure_ascii=False, indent=2))
     else:
         print("\n".join(md_lines) if md_lines else empty_msg)
     return 0

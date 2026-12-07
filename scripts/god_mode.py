@@ -38,6 +38,26 @@ from gm_core.deploy import (  # noqa: F401
     cmd_rollback,
     cmd_snapshot,
 )
+from gm_core.entity_director import (  # noqa: F401
+    VALID_CONVOY_STATUSES,
+    VALID_GATES,
+    VALID_ISOLATION_TIERS,
+    check_shared_repo_customs,
+    cmd_convoy_advance,
+    cmd_convoy_create,
+    cmd_convoy_list,
+    cmd_director_attach,
+    cmd_director_detach,
+    cmd_director_gate,
+    cmd_director_init,
+    cmd_director_status,
+    cmd_refinery_check,
+    get_director_org_context,
+    get_entity_peer_context,
+    rebuild_protected_repos,
+    resolve_canonical_repo_key,
+    write_protected_repos_snapshot,
+)
 from gm_core.feedback import (  # noqa: F401
     DEFAULT_FEEDBACK_REPO_URL,
     FEEDBACK_CATEGORY_MAP,

@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Company Director",
+  "description": "Native Right Side-Panel for Antigravity God Mode PM: Company Director org chart, Regie Context Window bars, tracked Convoys, human approval gates, and multi-folder repository customs.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": true
+  },
+  "ui_config": {
+    "display_name": "Company Director",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Company Director"
+      }
+    ]
+  }
+}

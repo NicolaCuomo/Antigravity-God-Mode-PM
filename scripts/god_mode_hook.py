@@ -15,6 +15,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from gm_core.hook_shell import *  # noqa: F401,F403
 from gm_core.hook_policies import *  # noqa: F401,F403
 from gm_core.hook_policies import (  # noqa: F401
+    _check_unregistered_protected_repos_fast,
     _fast_load_registry_if_member,
     _format_bridge_injection,
     _get_compute_metrics,
@@ -29,11 +30,13 @@ from gm_core.hook_policies import (  # noqa: F401
     run_hook_cli,
 )
 from gm_core.hook_shell import (  # noqa: F401
+    ENTITY_LIVE_DEPLOY_RX,
     _check_prod_paths_command,
     _check_regia_commit_gate,
     _extract_extended_prod_targets,
     _extract_shell_secret_read_targets,
     _extract_shell_write_targets,
+    _is_director_forbidden_spawn_cmd,
     _is_safe_internal_script_cmd,
     _is_safe_temp_target,
     _is_sanctioned_promote_or_rollback,

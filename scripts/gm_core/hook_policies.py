@@ -436,6 +436,34 @@ def handle_pre_invocation(payload: dict) -> dict:
                 )
                 sections.append("\n".join(active_lines))
 
+            if tree.get("entity_id"):
+                try:
+                    from gm_core.entity_director import get_entity_peer_context
+                    peer_ctx = get_entity_peer_context(reg, root_id)
+                    if peer_ctx:
+                        ent = peer_ctx["entity"]
+                        gates_map = ent.get("gates") or {}
+                        gates_str = ", ".join(
+                            f"{gk}={'LOCKED' if (gates_map.get(gk) or {}).get('locked') else 'UNLOCKED'}"
+                            for gk in ("spend", "deploy", "client_comm")
+                        )
+                        ent_lines = [
+                            f"[God Mode Company Entity] {ent.get('entity_name')} ({ent.get('entity_id')}, tier={ent.get('isolation_tier')}) | Gates: {gates_str}"
+                        ]
+                        if peer_ctx.get("director"):
+                            d = peer_ctx["director"]
+                            ent_lines.append(f"- {d['status_emoji']} [{d['title']}](conversation://{d['chat_id']}) (Company Director)")
+                        for sr in peer_ctx.get("sister_regie") or []:
+                            ent_lines.append(f"- {sr['status_emoji']} [{sr['title']}](conversation://{sr['chat_id']}) (Sister Orchestrator)")
+                        for cv in peer_ctx.get("open_convoys") or []:
+                            step_sfx = f" — {cv['step_note']}" if cv.get("step_note") else ""
+                            ent_lines.append(
+                                f"- 🟢 Convoy `{cv['convoy_id']}` [{cv['status']}] from `{cv['from_root_id']}`: {cv['title']}{step_sfx}"
+                            )
+                        sections.append("\n".join(ent_lines))
+                except Exception:
+                    pass
+
         if inv_num == 1:
             try:
                 from gm_core.doctor import get_validated_access_summary
@@ -452,6 +480,32 @@ def handle_pre_invocation(payload: dict) -> dict:
                     n["last_injected_alert_sig"] = cur_alert_sig
                 return cur
             reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _save_alert_sig)
+    elif node.get("role") == "director":
+        if not is_mid_turn:
+            try:
+                from gm_core.entity_director import get_director_org_context
+                d_ctx = get_director_org_context(reg, chat_id)
+                if d_ctx:
+                    gates_map = d_ctx.get("gates") or {}
+                    gates_str = ", ".join(
+                        f"{gk}={'LOCKED' if (gates_map.get(gk) or {}).get('locked') else 'UNLOCKED'}"
+                        for gk in ("spend", "deploy", "client_comm")
+                    )
+                    d_lines = [
+                        f"[God Mode Company Director] {d_ctx['entity_name']} ({d_ctx['entity_id']}, tier={d_ctx['isolation_tier']}) | Gates: {gates_str}"
+                    ]
+                    for r in d_ctx.get("linked_regie") or []:
+                        r_em = reg_lib.status_emoji(r.get("node_status") or "ACTIVE")
+                        d_lines.append(
+                            f"- {r_em} {r['markdown_link']} (active children={r['active_children_count']})"
+                        )
+                    for cv in d_ctx.get("open_convoys") or []:
+                        d_lines.append(
+                            f"- 🟢 Convoy `{cv['convoy_id']}` [{cv['status']}] {cv['from_root_id']} -> {cv['to_root_id']}: {cv['title']}"
+                        )
+                    sections.append("\n".join(d_lines))
+            except Exception:
+                pass
     else:
         comp = int(node.get("compactions") or 0)
         pct = node.get("memory_pct")
@@ -479,10 +533,79 @@ def handle_pre_invocation(payload: dict) -> dict:
 
 
 
+def _check_unregistered_protected_repos_fast(raw_path: str, cwd: str = "", artifact_dir: str = "") -> dict | None:
+    """Sub-millisecond lockless check against runtime/protected_repos.json for unregistered chats."""
+    if not raw_path:
+        return None
+    snap_path = os.path.join(_hook_path("RUNTIME_DIR", RUNTIME_DIR), "protected_repos.json")
+    if not os.path.isfile(snap_path):
+        return None
+    if artifact_dir and hs._is_under_dir(raw_path, artifact_dir):
+        return None
+    try:
+        with open(snap_path, "r", encoding="utf-8") as fp:
+            data = json.load(fp)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    repos = data.get("protected_repos") if isinstance(data.get("protected_repos"), dict) else data
+    if not isinstance(repos, dict) or not repos:
+        return None
+
+    try:
+        expanded = os.path.expanduser(raw_path.strip())
+        if cwd and not os.path.isabs(expanded):
+            expanded = os.path.join(os.path.expanduser(cwd.strip()), expanded)
+        cand_norm = os.path.normpath(os.path.realpath(expanded))
+    except OSError:
+        return None
+
+    for entry in repos.values():
+        if not isinstance(entry, dict) or not entry.get("active_roots"):
+            continue
+        prod_owners = entry.get("prod_owners") if isinstance(entry.get("prod_owners"), dict) else {}
+        for raw_pp in entry.get("prod_paths") or []:
+            if not str(raw_pp or "").strip():
+                continue
+            try:
+                pp_norm = os.path.normpath(os.path.realpath(os.path.expanduser(str(raw_pp).strip())))
+                matched = os.path.commonpath([cand_norm, pp_norm]) == pp_norm
+            except (ValueError, OSError):
+                matched = False
+            if matched:
+                proj_title = (
+                    prod_owners.get(str(raw_pp))
+                    or prod_owners.get(pp_norm)
+                    or entry.get("project_title")
+                    or (entry.get("active_roots") or ["God Mode"])[0]
+                )
+                return {
+                    "decision": "force_ask",
+                    "reason": (
+                        f"God Mode Multi-Folder Customs: this file belongs to a repository currently protected "
+                        f"by active God Mode Orchestrator '{proj_title}'. Confirm to proceed."
+                    ),
+                }
+    return None
+
+
 def handle_pre_tool_use(payload: dict) -> dict:
     chat_id = str(payload.get("conversationId") or "").strip()
     reg = _fast_load_registry_if_member(chat_id)
     if reg is None:
+        tool = payload.get("toolCall") or {}
+        tname = str(tool.get("name") or "").strip()
+        if tname in ("write_file", "edit_file"):
+            args = tool.get("args") or {}
+            raw_path = str(args.get("Path") or args.get("path") or args.get("file_path") or "").strip()
+            customs_hit = _check_unregistered_protected_repos_fast(
+                raw_path,
+                cwd=str(payload.get("cwd") or "").strip(),
+                artifact_dir=str(payload.get("artifactDirectoryPath") or "").strip(),
+            )
+            if customs_hit is not None:
+                return customs_hit
         return {"decision": "allow"}
 
     node = (reg.get("nodes") or {}).get(chat_id)
@@ -505,6 +628,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
     dev_path = str(env_cfg.get("dev_path") or "").strip()
     ws_path = str(node.get("workspace_path") or tree_meta.get("workspace_path") or payload.get("cwd") or "").strip()
     is_regia = node.get("role") in ("regia", "orchestrator")
+    is_director = node.get("role") == "director"
     owned = node.get("owned_paths") or []
 
     if tname in ("read_file", "view_file"):
@@ -525,6 +649,15 @@ def handle_pre_tool_use(payload: dict) -> dict:
             return {"decision": "allow"}
         if handover_path and hs._same_resolved_path(raw_path, handover_path, workspace_root=ws_path):
             return {"decision": "allow"}
+
+        if is_director:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"God Mode Company Director guard: Director chats (**D) never edit repository files directly "
+                    f"('{os.path.basename(raw_path) or raw_path}'). Dispatch a Convoy to a *0 Orchestrator instead."
+                ),
+            }
 
         if prod_paths:
             prod_match = reg_lib.is_path_under_prod(raw_path, prod_paths, workspace_root=ws_path or payload.get("cwd"))
@@ -561,6 +694,62 @@ def handle_pre_tool_use(payload: dict) -> dict:
         cmd = str(args.get("CommandLine") or "").strip()
         raw_cwd = str(payload.get("cwd") or "").strip()
         cmd_cwd = raw_cwd or ws_path
+
+        entity_id = str(tree_meta.get("entity_id") or node.get("entity_id") or "").strip()
+        if entity_id:
+            entity_obj = (reg.get("entities") or {}).get(entity_id) or {}
+            deploy_gate = ((entity_obj.get("gates") or {}).get("deploy") or {})
+            if entity_obj and deploy_gate.get("locked") is True and hs._matches_commit_or_deploy(hs.ENTITY_LIVE_DEPLOY_RX, cmd):
+                ent_name = str(entity_obj.get("entity_name") or entity_id)
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"God Mode Company Director gate: 'deploy' gate is LOCKED for entity '{ent_name}'. "
+                        "Unlock via director-gate after human approval."
+                    ),
+                }
+
+        if is_director:
+            if hs._is_director_forbidden_spawn_cmd(cmd):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        "God Mode Company Director guard: Directors coordinate *0 Orchestrators via 'director-attach' "
+                        "and 'convoy-create', and cannot run 'spawn' or 'spawn-child' for child workstreams."
+                    ),
+                }
+            prod_deny_dir = hs._check_prod_paths_command(
+                cmd, cmd_cwd, ws_path, prod_paths, dev_path, False, env_cfg,
+                artifact_dir, own_brain, handover_path, reg_lib,
+            )
+            if prod_deny_dir:
+                return prod_deny_dir
+            if not hs._is_safe_internal_script_cmd(cmd, cwd=cmd_cwd):
+                if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            "God Mode Company Director guard: Directors coordinate *0 Orchestrators and never run "
+                            "mutative Git or deploy commands directly."
+                        ),
+                    }
+                for target_p in hs._extract_extended_prod_targets(cmd, cmd_cwd, ws_path=ws_path):
+                    if (
+                        hs._is_under_dir(target_p, artifact_dir)
+                        or hs._is_under_dir(target_p, own_brain)
+                        or hs._is_under_dir(target_p, reg_lib.RUNTIME_DIR)
+                        or hs._is_safe_temp_target(target_p)
+                    ):
+                        continue
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"God Mode Company Director guard: shell write to '{os.path.basename(target_p)}' "
+                            "is forbidden in Director chats."
+                        ),
+                    }
+            return {"decision": "allow"}
+
         prod_deny = hs._check_prod_paths_command(
             cmd, cmd_cwd, ws_path, prod_paths, dev_path, is_regia, env_cfg,
             artifact_dir, own_brain, handover_path, reg_lib,
@@ -637,7 +826,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
                     ),
                 }
 
-    if is_regia:
+    if is_regia or is_director:
         return {"decision": "allow"}
 
     is_browser = tname.startswith("browser_") or (

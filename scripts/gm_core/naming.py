@@ -13,6 +13,9 @@ _LEGACY_TITLE_RX = re.compile(
 _SHORT_TITLE_RX = re.compile(
     r"^\*(?P<seq>\d+(?:\.\d+)?)\s+(?P<tag>\S+?)(?:\s+R(?P<gen>\d+))?(?:\s+·\s+(?P<area>[^—]+?))?\s+—\s+(?P<topic>.+)$"
 )
+_DIRECTOR_TITLE_RX = re.compile(
+    r"^\*\*D\s+(?P<tag>\S+?)(?:\s+R(?P<gen>\d+))?\s+—\s+(?P<topic>.+)$"
+)
 
 
 
@@ -80,6 +83,9 @@ def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None
     nodes = reg.get("nodes") or {}
     tree = trees.get(root_chat_id) or {}
 
+    if role == "director":
+        return 0, "**D"
+
     if role in ("regia", "orchestrator"):
         return 0, "*0"
 
@@ -99,12 +105,12 @@ def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None
     existing_children = [
         n for n in nodes.values()
         if n.get("root_chat_id") == root_chat_id
-        and n.get("role") not in ("regia", "orchestrator", "nipote", "grandchild")
+        and n.get("role") not in ("regia", "orchestrator", "director", "nipote", "grandchild")
         and not n.get("superseded_by")
     ]
     max_seq = 0
     for n in nodes.values():
-        if n.get("root_chat_id") == root_chat_id and n.get("role") not in ("regia", "orchestrator", "nipote", "grandchild"):
+        if n.get("root_chat_id") == root_chat_id and n.get("role") not in ("regia", "orchestrator", "director", "nipote", "grandchild"):
             try:
                 max_seq = max(max_seq, int(n.get("seq_num") or 0))
             except (TypeError, ValueError):
@@ -115,8 +121,26 @@ def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None
 
 
 def parse_chat_title(raw_title: str) -> dict:
-    """Parses both v1.4 compact titles (*0 Tag — Orch Topic) and legacy [GM | ...] titles."""
+    """Parses v2.0 Director titles (**D Tag — Director Name), v1.4 compact titles, and legacy [GM | ...] titles."""
     raw = str(raw_title or "").strip()
+    m_dir = _DIRECTOR_TITLE_RX.match(raw)
+    if m_dir:
+        tag = m_dir.group("tag").strip()
+        gen = int(m_dir.group("gen") or 1)
+        raw_topic = m_dir.group("topic").strip()
+        topic = re.sub(r"^Director\s+", "", raw_topic).strip() or raw_topic
+        return {
+            "is_god_mode": True,
+            "format_version": "v2.0",
+            "project_tag": tag,
+            "role": "director",
+            "seq_label": "**D",
+            "generation": gen,
+            "area": None,
+            "date_code": None,
+            "topic": topic,
+        }
+
     m_new = _SHORT_TITLE_RX.match(raw)
     if m_new:
         seq_val = m_new.group("seq")
@@ -222,10 +246,18 @@ def format_chat_title(
     tag = make_project_tag(project_tag or project_title, 12)
     parsed = parse_chat_title(str(title or ""))
     raw_topic = parsed["topic"] if parsed["is_god_mode"] else str(title or "")
-    clean_title = re.sub(r"^(?:Orchestrator\s*-\s*|Regia\s*-\s*|Orch\s+|Regia\s+|\[R\d+\]\s*)+", "", raw_topic).strip() or "Task"
+    clean_title = re.sub(
+        r"^(?:Director\s*-\s*|Director\s+|Orchestrator\s*-\s*|Regia\s*-\s*|Orch\s+|Regia\s+|\[R\d+\]\s*)+",
+        "",
+        raw_topic,
+    ).strip() or "Task"
     topic_short = compact_label(clean_title, 24)
     gen_tag = f" R{int(generation)}" if int(generation or 1) > 1 else ""
     is_it = cfg.DEFAULT_LANGUAGE == "it"
+
+    if role == "director":
+        seq = seq_label or "**D"
+        return f"{seq} {tag}{gen_tag} — Director {topic_short}"
 
     if role in ("regia", "orchestrator"):
         seq = seq_label or "*0"
@@ -262,7 +294,8 @@ def format_chat_tags(
 ) -> list[str]:
     tag = make_project_tag(project_tag or project_title, 16)
     dcode = compact_date_code(date_code)
-    seq_val = (seq_label or ("*0" if role in ("regia", "orchestrator") else "*1")).lstrip("*")
+    default_seq = "**D" if role == "director" else ("*0" if role in ("regia", "orchestrator") else "*1")
+    seq_val = (seq_label or default_seq).lstrip("*")
     return [
         "gm",
         "god-mode",

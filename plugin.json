@@ -1,8 +1,8 @@
 {
   "name": "antigravity-god-mode-pm",
   "displayName": "Antigravity God Mode PM",
-  "version": "1.4.0",
-  "description": "Multi-chat orchestrator for Antigravity with Matryoshka hierarchy, 3-level PreToolUse policy boundaries, compact sidebar titles, cross-project bridging, context rollover, and a live status bar.",
+  "version": "2.0.0",
+  "description": "Company Director & multi-chat Matryoshka orchestrator for Antigravity with tracked cross-orchestrator Convoys, human approval gates, multi-folder Git repository customs, 3-level PreToolUse boundaries, and an optional native Right Side-Panel.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Activate God Mode and split this feature into isolated frontend and backend chats with a shared API contract",

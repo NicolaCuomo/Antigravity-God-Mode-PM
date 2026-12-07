@@ -61,9 +61,14 @@ def _sync_tree_into_global_registry(state: dict) -> None:
             "soft_compacts": int(state.get("soft_compacts") or 2),
             "max_compacts": int(state.get("max_compacts") or 3),
             "integration_verified_at": None,
+            "entity_id": state.get("entity_id") or None,
             "locks": {},
             "created_at": state.get("created_at") or storage.now_iso(),
         })
+        if state.get("entity_id"):
+            tree["entity_id"] = state["entity_id"]
+        else:
+            tree.setdefault("entity_id", None)
         if state.get("schema_version"):
             tree["schema_version"] = state["schema_version"]
         elif is_new_tree and "schema_version" not in tree:
@@ -235,9 +240,13 @@ def _sync_tree_into_global_registry(state: dict) -> None:
                 if old_c in nodes:
                     nodes[old_c]["status"] = "ARCHIVED"
                     nodes[old_c]["superseded_by"] = cid
+        from gm_core import entity_director
+        entity_director.rebuild_protected_repos(reg)
         return reg
 
-    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    updated_reg = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    from gm_core import entity_director
+    entity_director.write_protected_repos_snapshot(updated_reg)
 
 
 

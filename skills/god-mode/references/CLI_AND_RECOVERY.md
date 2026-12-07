@@ -1,6 +1,6 @@
-# God Mode CLI, Domains & Recovery Reference
+# God Mode CLI, Domains & Recovery Reference (v2.0.0)
 
-Read this reference on demand when running advanced orchestration, diagnostics, overrides, or recovery operations.
+Read this reference on demand when running advanced orchestration, Company Director governance, Convoys, diagnostics, overrides, or recovery operations.
 
 ---
 
@@ -56,6 +56,17 @@ python3 scripts/god_mode.py lock --action acquire --resource browser --chat-id "
 python3 scripts/god_mode.py force-unlock --resource browser --root-id "<root_id>"
 python3 scripts/god_mode.py discover-projects
 
+# Company Director (**D), Zero-Leak Isolation Tiers, Approval Gates, Convoys & Multi-Folder Customs
+python3 scripts/god_mode.py director-init --entity-name "Acme Corp" --tier enterprise_client --goal "Ship Store Portal v2" --director-chat-id "<director_id>" --attach-roots "<root_a>" "<root_b>" --json
+python3 scripts/god_mode.py director-attach --entity-id ent-acme-corp --root-id "<root_id>" --summary "Status 🟢 | API contract ready"
+python3 scripts/god_mode.py director-detach --entity-id ent-acme-corp --root-id "<root_id>"
+python3 scripts/god_mode.py director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Human release sign-off"
+python3 scripts/god_mode.py director-status --entity-id ent-acme-corp --json
+python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "Checkout Schema Sync" --from-root "<root_a>" --to-root "<root_b>" --step-note "Deliver OpenAPI spec"
+python3 scripts/god_mode.py convoy-advance --convoy-id "<cv_id>" --status READY_FOR_REVIEW --step-note "Spec validated" --notify-back
+python3 scripts/god_mode.py convoy-list --entity-id ent-acme-corp --json
+python3 scripts/god_mode.py refinery-check --workspace "<repo_or_worktree_path>" --json
+
 # Environment isolation, promotion, snapshots, rollback & emergency controls
 python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/god_mode_<name>" --mode 3-tier --create-worktrees --apply
 python3 scripts/god_mode.py env-status --state-dir "<ARTIFACT_DIR>/god_mode_<name>"
@@ -79,3 +90,6 @@ python3 scripts/god_mode.py enable
 - **`hook_errors.log` Banner:** Any recent error in `runtime/hook_errors.log` triggers a status-bar warning banner; inspect with `god_mode.py doctor --json`.
 - **Server Restart Dormancy:** When `ANTIGRAVITY_LS_ADDRESS` changes across restarts, open rooms are passively marked `dormant_after_restart` (zero background timers) and bridge dispatches to dormant Orchestrators send a desktop notification.
 - **Corrupted `registry.json`:** `doctor` detects invalid JSON and guides restore from backups or re-sync via `check --state-dir`.
+- **Company Director & Zero-Leak Tier Guard:** `public_oss` and `enterprise_client` Orchestrator trees can never be mixed (even with `--force-tier`). Directors (`**D`) never edit repository files or run `spawn`/`spawn-child`; dispatch work to `*0` Orchestrators via `convoy-create`.
+- **Context Window vs Native Subagents:** Reserve native Antigravity subagents strictly for short (<2 min) stateless lookups; keep full God Mode child chats (`*1`, `*2`) for stateful Frontend/Backend/Media workstreams requiring `owned_paths`, the 5-box status bar, and automatic 85% rollover.
+- **Multi-Folder Repo Customs (`refinery-check` & `protected_repos.json`):** Detects sibling Git worktrees sharing the same `--git-common-dir` and overlapping dirty files across folders/entities, and prompts `force_ask` if an unregistered chat tries to edit a locked `prod_paths` repository.

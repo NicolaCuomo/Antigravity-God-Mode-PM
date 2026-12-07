@@ -63,16 +63,47 @@ def append_runtime_log(log_path: str, line: str) -> None:
 
 
 
+def _is_registry_default(default_value: dict | None) -> bool:
+    return isinstance(default_value, dict) and "trees" in default_value and "nodes" in default_value
+
+
+def normalize_registry_schema(data: dict) -> dict:
+    """Non-destructively normalizes v1.x/v2.0 registries with entities, convoys, protected_repos, and tree.entity_id."""
+    if not isinstance(data, dict):
+        return empty_registry()
+    if not isinstance(data.get("trees"), dict):
+        data["trees"] = {}
+    if not isinstance(data.get("nodes"), dict):
+        data["nodes"] = {}
+    if not isinstance(data.get("entities"), dict):
+        data["entities"] = {}
+    if not isinstance(data.get("convoys"), dict):
+        data["convoys"] = {}
+    if not isinstance(data.get("protected_repos"), dict):
+        data["protected_repos"] = {}
+    data.setdefault("updated_at", "")
+    for t_obj in data["trees"].values():
+        if isinstance(t_obj, dict) and "entity_id" not in t_obj:
+            t_obj["entity_id"] = None
+    return data
+
+
 def read_json_safe(path: str, default_value: dict) -> dict:
     """Reads JSON safely without write locking (sandbox-compatible)."""
+    is_reg = _is_registry_default(default_value)
     if not path or not os.path.exists(path):
-        return json.loads(json.dumps(default_value))
+        cloned = json.loads(json.dumps(default_value))
+        return normalize_registry_schema(cloned) if is_reg else cloned
     try:
         with open(path, "r", encoding="utf-8") as fp:
             data = json.load(fp)
-            return data if isinstance(data, dict) else json.loads(json.dumps(default_value))
+            if isinstance(data, dict):
+                return normalize_registry_schema(data) if is_reg else data
+            cloned = json.loads(json.dumps(default_value))
+            return normalize_registry_schema(cloned) if is_reg else cloned
     except Exception:
-        return json.loads(json.dumps(default_value))
+        cloned = json.loads(json.dumps(default_value))
+        return normalize_registry_schema(cloned) if is_reg else cloned
 
 
 
@@ -89,10 +120,10 @@ def write_json_atomic(path: str, data: dict) -> None:
 
 @contextmanager
 def file_lock(target_path: str):
-    """Cross-platform advisory file lock (fcntl on POSIX, msvcrt on Windows)."""
+    """Cross-platform advisory file lock (fcntl on POSIX, msvcrt on Windows, safe fallback otherwise)."""
     lock_path = f"{target_path}.lock"
     os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
-    with open(lock_path, "a+", encoding="utf-8") as lock_fp:
+    with open(lock_path, "a+b") as lock_fp:
         if fcntl is not None:
             fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX)
             try:
@@ -100,13 +131,26 @@ def file_lock(target_path: str):
             finally:
                 fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
         elif msvcrt is not None:
-            lock_fp.seek(0)
-            msvcrt.locking(lock_fp.fileno(), msvcrt.LK_LOCK, 1)
+            locked = False
+            try:
+                lock_fp.seek(0, os.SEEK_END)
+                if lock_fp.tell() == 0:
+                    lock_fp.write(b"0")
+                    lock_fp.flush()
+                lock_fp.seek(0)
+                msvcrt.locking(lock_fp.fileno(), msvcrt.LK_LOCK, 1)
+                locked = True
+            except OSError:
+                locked = False
             try:
                 yield
             finally:
-                lock_fp.seek(0)
-                msvcrt.locking(lock_fp.fileno(), msvcrt.LK_UNLCK, 1)
+                if locked:
+                    try:
+                        lock_fp.seek(0)
+                        msvcrt.locking(lock_fp.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
         else:
             yield
 
@@ -151,12 +195,15 @@ def repair_corrupt_registry(registry_path: str | None = None) -> dict:
 
 def update_json_locked(path: str, default_value: dict, mutator) -> dict:
     """Performs an atomic read-modify-write under file lock, backing up corrupt JSON before repair."""
+    is_reg = _is_registry_default(default_value)
     with file_lock(path):
         if os.path.isfile(path):
             _backup_corrupt_json_file(path)
         data = read_json_safe(path, default_value)
         result = mutator(data)
         updated = result if isinstance(result, dict) else data
+        if is_reg:
+            normalize_registry_schema(updated)
         updated["updated_at"] = now_iso()
         write_json_atomic(path, updated)
         return updated
@@ -164,7 +211,15 @@ def update_json_locked(path: str, default_value: dict, mutator) -> dict:
 
 
 def empty_registry() -> dict:
-    return {"version": "2.1", "trees": {}, "nodes": {}, "updated_at": ""}
+    return {
+        "version": "2.2",
+        "trees": {},
+        "nodes": {},
+        "entities": {},
+        "convoys": {},
+        "protected_repos": {},
+        "updated_at": "",
+    }
 
 
 

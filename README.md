@@ -13,7 +13,7 @@ One Conductor. Isolated Matryoshka chats. Policy-enforced `PreToolUse` tool boun
 ## Why Use God Mode (Before vs After)
 
 - **Before:** One long chat mixes UI, API, and database edits; repeated compactions erase constraints, parallel tasks overwrite shared manifests, and dozens of unlabelled threads clutter your sidebar.
-- **After (4 steps):** Your active chat stays the single calm **Orchestrator (`*0`)**, `bootstrap` detects your workspace folders automatically, isolated **Child (`*1`, `*2`)** and **Grandchild (`*2.1`)** chats work inside `owned_paths` with 3-level `PreToolUse` policies, and saturated threads roll over cleanly at `Compact X/3`.
+- **After (v2.0):** Coordinate multiple independent **Orchestrators (`*0`)** of the same company or client under a lightweight **Company Director (`**D`)** with tracked **Convoys**, human **Approval Gates**, **Multi-Folder Repository Customs** across shared Git codebases, isolated **Child (`*1`, `*2`)** workstreams with 3-level `PreToolUse` policies, and an optional **Native Right Side-Panel (`ui_plugin/god-mode-panel/`)** inside Antigravity.
 
 ---
 

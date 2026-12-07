@@ -8,6 +8,7 @@ import sys
 from gm_core import adapters
 from gm_core import config as cfg
 from gm_core import deploy
+from gm_core import entity_director
 from gm_core import feedback
 from gm_core import orchestrator_ops as ops
 from gm_core import orchestrator_planning as planning
@@ -257,6 +258,68 @@ def build_parser() -> argparse.ArgumentParser:
     p_dis.add_argument("--reason", default="")
     sub.add_parser("enable", help="Deactivate global hook kill switch")
 
+    p_dinit = sub.add_parser("director-init", help="Initialize a **D Company Director entity, Zero-Leak isolation tier, and approval gates")
+    p_dinit.add_argument("--entity-name", required=True)
+    p_dinit.add_argument("--entity-id", default=None)
+    p_dinit.add_argument("--entity-tag", default=None)
+    p_dinit.add_argument("--tier", choices=list(entity_director.VALID_ISOLATION_TIERS), default="internal_platform")
+    p_dinit.add_argument("--goal", default="")
+    p_dinit.add_argument("--director-chat-id", default="")
+    p_dinit.add_argument("--attach-roots", action="extend", nargs="*", default=[])
+    p_dinit.add_argument("--force-tier", action="store_true")
+    p_dinit.add_argument("--json", action="store_true")
+
+    p_datt = sub.add_parser("director-attach", help="Attach a *0 Orchestrator root to a Company Director entity")
+    p_datt.add_argument("--entity-id", required=True)
+    p_datt.add_argument("--root-id", required=True)
+    p_datt.add_argument("--summary", default="")
+    p_datt.add_argument("--force-tier", action="store_true")
+    p_datt.add_argument("--json", action="store_true")
+
+    p_ddet = sub.add_parser("director-detach", help="Detach a *0 Orchestrator root from a Company Director entity")
+    p_ddet.add_argument("--entity-id", required=True)
+    p_ddet.add_argument("--root-id", required=True)
+    p_ddet.add_argument("--json", action="store_true")
+
+    p_dgate = sub.add_parser("director-gate", help="Lock or unlock an entity human-approval gate (spend, deploy, client_comm)")
+    p_dgate.add_argument("--entity-id", required=True)
+    p_dgate.add_argument("--gate", required=True, choices=list(entity_director.VALID_GATES))
+    p_dgate.add_argument("--state", required=True, choices=["locked", "unlocked"])
+    p_dgate.add_argument("--note", default="")
+    p_dgate.add_argument("--json", action="store_true")
+
+    p_dst = sub.add_parser("director-status", help="Inspect Company Director org chart, linked Regie, gates, convoys, and repo customs")
+    p_dst.add_argument("--entity-id", default=None)
+    p_dst.add_argument("--json", action="store_true")
+
+    p_cvc = sub.add_parser("convoy-create", help="Create a cross-Orchestrator Convoy within the same entity and dispatch bridge notice")
+    p_cvc.add_argument("--entity-id", required=True)
+    p_cvc.add_argument("--title", required=True)
+    p_cvc.add_argument("--from-root", required=True)
+    p_cvc.add_argument("--to-root", required=True)
+    p_cvc.add_argument("--goal", default="")
+    p_cvc.add_argument("--step-note", default="")
+    p_cvc.add_argument("--artifacts", "--artifact", dest="artifacts", action="extend", nargs="*", default=[])
+    p_cvc.add_argument("--json", action="store_true")
+
+    p_cva = sub.add_parser("convoy-advance", help="Advance a Convoy status and notify originating Orchestrator on review/closure")
+    p_cva.add_argument("--convoy-id", required=True)
+    p_cva.add_argument("--status", required=True, choices=["IN_PROGRESS", "READY_FOR_REVIEW", "CLOSED", "OPEN"])
+    p_cva.add_argument("--step-note", default="")
+    p_cva.add_argument("--notify-back", action="store_true")
+    p_cva.add_argument("--artifacts", "--artifact", dest="artifacts", action="extend", nargs="*", default=[])
+    p_cva.add_argument("--json", action="store_true")
+
+    p_cvl = sub.add_parser("convoy-list", help="List Convoys optionally filtered by entity or status")
+    p_cvl.add_argument("--entity-id", default=None)
+    p_cvl.add_argument("--status", default=None)
+    p_cvl.add_argument("--json", action="store_true")
+
+    p_ref = sub.add_parser("refinery-check", help="Run Multi-Folder Repository Customs across all active trees and Git worktrees")
+    p_ref.add_argument("--workspace", default=None)
+    p_ref.add_argument("--root-id", default=None)
+    p_ref.add_argument("--json", action="store_true")
+
     return p
 
 
@@ -300,6 +363,15 @@ def main() -> int:
         "feedback-export": feedback.cmd_feedback_export,
         "disable": tools.cmd_disable,
         "enable": tools.cmd_enable,
+        "director-init": entity_director.cmd_director_init,
+        "director-attach": entity_director.cmd_director_attach,
+        "director-detach": entity_director.cmd_director_detach,
+        "director-gate": entity_director.cmd_director_gate,
+        "director-status": entity_director.cmd_director_status,
+        "convoy-create": entity_director.cmd_convoy_create,
+        "convoy-advance": entity_director.cmd_convoy_advance,
+        "convoy-list": entity_director.cmd_convoy_list,
+        "refinery-check": entity_director.cmd_refinery_check,
     }
     handler = dispatch.get(args.cmd)
     if handler is None:

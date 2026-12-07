@@ -64,6 +64,16 @@ DEPLOY_CMD_RX = re.compile(
     r"(?:^|[;&|\s])(?:firebase\s+deploy|gcloud\s+run\s+deploy|wrangler\s+deploy|vercel\s+(?:deploy|--prod))\b",
     re.IGNORECASE,
 )
+ENTITY_LIVE_DEPLOY_RX = re.compile(
+    r"(?:^|[;&|\s])(?:"
+    r"firebase\s+deploy\b"
+    r"|gcloud\s+(?:run|functions)\s+deploy\b"
+    r"|npm\s+publish\b"
+    r"|vercel\b[^;&|]*\s--prod(?=\s|$|[;&|])"
+    r"|netlify\s+deploy\b[^;&|]*\s--prod(?=\s|$|[;&|])"
+    r")",
+    re.IGNORECASE,
+)
 
 QUOTED_STRINGS_RX = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 HARMLESS_FD_REDIRECT_RX = re.compile(
@@ -677,6 +687,22 @@ def _extract_shell_secret_read_targets(cmd: str, cwd: str, ws_path: str, reg_lib
                 hits.append(cand)
     return hits
 
+
+
+def _is_director_forbidden_spawn_cmd(cmd: str) -> bool:
+    """Detects 'god_mode.py spawn' or 'god_mode.py spawn-child' across shell segments."""
+    if not cmd:
+        return False
+    for seg in _split_shell_segments(cmd):
+        for idx, tok in enumerate(seg):
+            base = os.path.basename(tok.replace("\\", "/")).lower()
+            if base == "god_mode.py":
+                j = idx + 1
+                while j < len(seg) and seg[j].startswith("-"):
+                    j += 1
+                if j < len(seg) and seg[j].strip().lower() in ("spawn", "spawn-child"):
+                    return True
+    return False
 
 
 def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[str], artifact_dir: str, own_brain: str, handover_path: str) -> bool:

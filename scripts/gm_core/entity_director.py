@@ -1,0 +1,1376 @@
+#!/usr/bin/env python3
+"""
+Company Director (`**D`), Zero-Leak Isolation Tiers, Cross-Orchestrator Convoys,
+Approval Gates, and Multi-Folder Repository Customs for Antigravity God Mode PM v2.0.0.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Any
+import uuid
+
+from gm_core import alerts_spool
+from gm_core import bridge_locks
+from gm_core import config as cfg
+from gm_core import naming
+from gm_core import storage
+from gm_core import tree_registry
+
+VALID_ISOLATION_TIERS = ("public_oss", "enterprise_client", "internal_platform")
+VALID_GATES = ("spend", "deploy", "client_comm")
+VALID_CONVOY_STATUSES = ("OPEN", "IN_PROGRESS", "READY_FOR_REVIEW", "CLOSED")
+
+
+def _subproc_run(*args, **kwargs):
+    gm_mod = sys.modules.get("god_mode")
+    sp = getattr(gm_mod, "subprocess", subprocess) if gm_mod else subprocess
+    return sp.run(*args, **kwargs)
+
+
+def normalize_entity_id(raw_entity_id: str | None, entity_name: str = "") -> str:
+    """Normalizes an entity identifier into canonical 'ent-<slug>' format."""
+    raw = str(raw_entity_id or "").strip().lower()
+    if raw.startswith("ent-"):
+        raw = raw[4:]
+    elif raw.startswith("ent_"):
+        raw = raw[4:]
+    base = raw or str(entity_name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", base).strip("-")
+    if not slug:
+        slug = f"org-{uuid.uuid4().hex[:6]}"
+    return f"ent-{slug[:32]}"
+
+
+def _default_gates(ts: str) -> dict[str, dict[str, Any]]:
+    note = "Locked by default (human approval required)"
+    return {
+        "spend": {"locked": True, "note": note, "updated_at": ts},
+        "deploy": {"locked": True, "note": note, "updated_at": ts},
+        "client_comm": {"locked": True, "note": note, "updated_at": ts},
+    }
+
+
+def resolve_tree_root_id(reg: dict, root_or_regia_id: str | None) -> str | None:
+    """Resolves a root_chat_id or active_regia_id into its canonical tree root_chat_id."""
+    cand = str(root_or_regia_id or "").strip()
+    if not cand:
+        return None
+    trees = reg.get("trees") or {}
+    if cand in trees:
+        return cand
+    for rid, t_meta in trees.items():
+        if isinstance(t_meta, dict) and t_meta.get("active_regia_id") == cand:
+            return rid
+    node = (reg.get("nodes") or {}).get(cand)
+    if isinstance(node, dict):
+        n_root = str(node.get("root_chat_id") or "").strip()
+        if n_root in trees:
+            return n_root
+    return None
+
+
+def resolve_canonical_repo_key(path: str | None) -> str:
+    """Resolves realpath and git --git-common-dir (<0.5s) so sibling worktrees share one key."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    real_p = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
+    git_dir = real_p if os.path.isdir(real_p) else os.path.dirname(real_p)
+    while git_dir and not os.path.isdir(git_dir):
+        parent = os.path.dirname(git_dir)
+        if parent == git_dir:
+            git_dir = ""
+            break
+        git_dir = parent
+
+    if git_dir and os.path.isdir(git_dir):
+        try:
+            res = _subproc_run(
+                ["git", "-C", git_dir, "rev-parse", "--git-common-dir"],
+                capture_output=True,
+                text=True,
+                timeout=0.45,
+            )
+            if res.returncode == 0:
+                common_raw = res.stdout.strip()
+                if common_raw:
+                    if not os.path.isabs(common_raw):
+                        common_raw = os.path.join(git_dir, common_raw)
+                    common_norm = os.path.normpath(os.path.realpath(common_raw))
+                    if os.path.basename(common_norm) == ".git":
+                        return os.path.dirname(common_norm)
+                    return common_norm
+        except Exception:
+            pass
+
+    if os.path.isdir(real_p) or not os.path.splitext(real_p)[1]:
+        return real_p
+    return os.path.dirname(real_p)
+
+
+def _resolve_git_relpath(file_path: str) -> str | None:
+    """Returns normalized repo-relative path for a file inside a Git worktree, or None."""
+    if not file_path:
+        return None
+    norm_f = os.path.normpath(os.path.realpath(os.path.expanduser(file_path)))
+    cur_dir = norm_f if os.path.isdir(norm_f) else os.path.dirname(norm_f)
+    while cur_dir and not os.path.isdir(cur_dir):
+        parent = os.path.dirname(cur_dir)
+        if parent == cur_dir:
+            return None
+        cur_dir = parent
+    if not cur_dir:
+        return None
+    try:
+        res = _subproc_run(
+            ["git", "-C", cur_dir, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=0.45,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            top = os.path.normpath(os.path.realpath(res.stdout.strip()))
+            if not os.path.isdir(norm_f):
+                rel = os.path.relpath(norm_f, top).replace("\\", "/")
+                if rel and not rel.startswith("..") and rel != ".":
+                    return rel
+    except Exception:
+        pass
+    return None
+
+
+def _inspect_git_dirty_files(dir_path: str) -> list[str]:
+    """Runs 'git status --porcelain' (1s timeout) and returns normalized dirty relative file paths."""
+    if not dir_path or not os.path.isdir(dir_path):
+        return []
+    try:
+        res = _subproc_run(
+            ["git", "-C", dir_path, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+        )
+        if res.returncode != 0:
+            return []
+    except Exception:
+        return []
+
+    dirty: set[str] = set()
+    for raw_ln in res.stdout.splitlines():
+        ln = raw_ln.rstrip("\r\n")
+        if len(ln) < 4:
+            continue
+        rel = ln[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        if len(rel) >= 2 and rel[0] == '"' and rel[-1] == '"':
+            rel = rel[1:-1]
+        rel = rel.replace("\\", "/").strip("/")
+        if rel:
+            dirty.add(rel)
+    return sorted(dirty)
+
+
+def _collect_tree_repo_profile(reg: dict, root_id: str, tree: dict) -> dict[str, Any]:
+    """Collects all normalized directories, canonical repo keys, and dirty files for one active tree."""
+    env_cfg = tree.get("environments") if isinstance(tree.get("environments"), dict) else {}
+    prod_locked = env_cfg.get("prod_locked", True) is not False
+    raw_prods = list(tree.get("prod_paths") or env_cfg.get("prod_paths") or [])
+    norm_prods: list[str] = []
+    for p in raw_prods:
+        if str(p or "").strip():
+            np = storage.normalize_path(str(p))
+            if np not in norm_prods:
+                norm_prods.append(np)
+    locked_prods = list(norm_prods) if prod_locked else []
+
+    ws_main = storage.normalize_path(tree["workspace_path"]) if str(tree.get("workspace_path") or "").strip() else ""
+    dev_p = storage.normalize_path(env_cfg["dev_path"]) if str(env_cfg.get("dev_path") or "").strip() else ""
+    stg_p = storage.normalize_path(env_cfg["staging_path"]) if str(env_cfg.get("staging_path") or "").strip() else ""
+
+    all_paths: list[str] = []
+    for cand in (ws_main, dev_p, stg_p, *norm_prods):
+        if cand and cand not in all_paths:
+            all_paths.append(cand)
+
+    for node in (reg.get("nodes") or {}).values():
+        if node.get("root_chat_id") == root_id and node.get("status") in cfg.ACTIVE_NODE_STATUSES:
+            n_ws = str(node.get("workspace_path") or "").strip()
+            if n_ws:
+                nn = storage.normalize_path(n_ws)
+                if nn not in all_paths:
+                    all_paths.append(nn)
+
+    working_dirs: list[str] = []
+    for wd in (dev_p, stg_p):
+        if wd and os.path.isdir(wd) and wd not in working_dirs:
+            working_dirs.append(wd)
+    if ws_main and os.path.isdir(ws_main) and ws_main not in working_dirs:
+        if not (dev_p and os.path.isdir(dev_p) and ws_main in locked_prods):
+            working_dirs.append(ws_main)
+    for extra_p in all_paths:
+        if extra_p not in working_dirs and extra_p not in locked_prods and os.path.isdir(extra_p):
+            working_dirs.append(extra_p)
+
+    repo_keys: list[str] = []
+    for p in all_paths:
+        rk = resolve_canonical_repo_key(p)
+        if rk and rk not in repo_keys:
+            repo_keys.append(rk)
+
+    dirty_set: set[str] = set()
+    for wd in working_dirs:
+        dirty_set.update(_inspect_git_dirty_files(wd))
+
+    entity_id = tree.get("entity_id")
+    entity = ((reg.get("entities") or {}).get(entity_id) or {}) if entity_id else {}
+    return {
+        "root_chat_id": root_id,
+        "active_regia_id": tree.get("active_regia_id") or root_id,
+        "project_title": tree.get("project_title") or root_id[:8],
+        "project_tag": tree.get("project_tag") or naming.make_project_tag(tree.get("project_title") or "Project", 12),
+        "entity_id": entity_id,
+        "entity_name": entity.get("entity_name") or "",
+        "isolation_tier": entity.get("isolation_tier") or "",
+        "workspace_path": ws_main,
+        "all_paths": all_paths,
+        "working_dirs": working_dirs,
+        "locked_prod_paths": locked_prods,
+        "repo_keys": repo_keys,
+        "dirty_files": sorted(dirty_set),
+    }
+
+
+def rebuild_protected_repos(reg: dict) -> dict[str, dict[str, Any]]:
+    """Recomputes protected_repos map inside reg from all active non-closed trees."""
+    storage.normalize_registry_schema(reg)
+    ts = storage.now_iso()
+    protected: dict[str, dict[str, Any]] = {}
+
+    for root_id, tree in (reg.get("trees") or {}).items():
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            continue
+        env_cfg = tree.get("environments") if isinstance(tree.get("environments"), dict) else {}
+        prod_locked = env_cfg.get("prod_locked", True) is not False
+        raw_prods = list(tree.get("prod_paths") or env_cfg.get("prod_paths") or []) if prod_locked else []
+        locked_prods = []
+        for p in raw_prods:
+            if str(p or "").strip():
+                np = storage.normalize_path(str(p))
+                if np not in locked_prods:
+                    locked_prods.append(np)
+
+        ws_list: list[str] = []
+        for raw_w in (
+            tree.get("workspace_path"),
+            env_cfg.get("dev_path"),
+            env_cfg.get("staging_path"),
+            *locked_prods,
+        ):
+            if str(raw_w or "").strip():
+                nw = storage.normalize_path(str(raw_w))
+                if nw not in ws_list:
+                    ws_list.append(nw)
+
+        if not ws_list:
+            continue
+
+        keys_for_tree: list[str] = []
+        for w in ws_list:
+            rk = resolve_canonical_repo_key(w)
+            if rk and rk not in keys_for_tree:
+                keys_for_tree.append(rk)
+
+        proj_title = str(tree.get("project_title") or root_id[:8]).strip()
+        for rk in keys_for_tree:
+            entry = protected.setdefault(rk, {
+                "repo_key": rk,
+                "workspace_paths": [],
+                "active_roots": [],
+                "prod_paths": [],
+                "project_title": proj_title,
+                "prod_owners": {},
+                "updated_at": ts,
+            })
+            for w in ws_list:
+                if w not in entry["workspace_paths"]:
+                    entry["workspace_paths"].append(w)
+            if root_id not in entry["active_roots"]:
+                entry["active_roots"].append(root_id)
+            for pp in locked_prods:
+                if pp not in entry["prod_paths"]:
+                    entry["prod_paths"].append(pp)
+                entry["prod_owners"].setdefault(pp, proj_title)
+            entry["updated_at"] = ts
+
+    reg["protected_repos"] = protected
+    return protected
+
+
+def write_protected_repos_snapshot(reg: dict) -> dict[str, dict[str, Any]]:
+    """Updates reg['protected_repos'] and writes lockless runtime/protected_repos.json snapshot."""
+    protected = rebuild_protected_repos(reg)
+    snap_path = getattr(cfg, "PROTECTED_REPOS_PATH", "") or os.path.join(cfg.RUNTIME_DIR, "protected_repos.json")
+    try:
+        storage.write_json_atomic(snap_path, {
+            "version": "2.0.0",
+            "updated_at": storage.now_iso(),
+            "protected_repos": protected,
+        })
+    except OSError:
+        pass
+    return protected
+
+
+def refresh_protected_repos_from_disk() -> dict[str, dict[str, Any]]:
+    """Reloads registry.json under lock, refreshes protected_repos, and writes runtime/protected_repos.json."""
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        holder["protected"] = rebuild_protected_repos(reg)
+        return reg
+
+    try:
+        updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+        return write_protected_repos_snapshot(updated)
+    except OSError:
+        reg_ro = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+        return rebuild_protected_repos(reg_ro)
+
+
+def _trees_share_repo_or_paths(prof_a: dict, prof_b: dict) -> tuple[bool, list[str]]:
+    shared_keys = sorted(set(prof_a["repo_keys"]) & set(prof_b["repo_keys"]))
+    if shared_keys:
+        return True, shared_keys
+    for pa in prof_a["all_paths"]:
+        for pb in prof_b["all_paths"]:
+            if storage._paths_overlap(pa, pb):
+                return True, [pa]
+    return False, []
+
+
+def check_shared_repo_customs(
+    reg: dict,
+    target_workspace_or_file: str | None = None,
+    caller_root_id: str | None = None,
+) -> dict[str, Any]:
+    """
+    Multi-Folder Repository Customs: scans all active trees across all folders and entities
+    to detect shared underlying Git repositories (including worktrees) and dirty-file overlaps.
+    """
+    storage.normalize_registry_schema(reg)
+    eff_caller = resolve_tree_root_id(reg, caller_root_id) if caller_root_id else None
+
+    profiles: dict[str, dict[str, Any]] = {}
+    for root_id, tree in (reg.get("trees") or {}).items():
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            continue
+        profiles[root_id] = _collect_tree_repo_profile(reg, root_id, tree)
+
+    norm_target = storage.normalize_path(target_workspace_or_file) if str(target_workspace_or_file or "").strip() else ""
+    target_repo_key = resolve_canonical_repo_key(norm_target) if norm_target else ""
+
+    # Targeted mode: caller_root_id and/or target_workspace_or_file specified
+    if norm_target or eff_caller:
+        if not eff_caller and norm_target:
+            direct_owners = [
+                rid for rid, p in profiles.items()
+                if any(norm_target == wd or storage._paths_overlap(norm_target, wd) for wd in p["working_dirs"])
+            ]
+            if len(direct_owners) == 1:
+                eff_caller = direct_owners[0]
+
+        caller_prof = profiles.get(eff_caller) if eff_caller else None
+        target_keys: set[str] = set()
+        target_paths: list[str] = []
+        caller_dirty: set[str] = set()
+
+        if caller_prof:
+            target_keys.update(caller_prof["repo_keys"])
+            target_paths.extend(caller_prof["all_paths"])
+            caller_dirty.update(caller_prof["dirty_files"])
+
+        if norm_target:
+            if target_repo_key:
+                target_keys.add(target_repo_key)
+            if norm_target not in target_paths:
+                target_paths.append(norm_target)
+            if os.path.isdir(norm_target):
+                caller_dirty.update(_inspect_git_dirty_files(norm_target))
+            else:
+                rel_f = _resolve_git_relpath(norm_target)
+                if rel_f:
+                    caller_dirty.add(rel_f)
+                parent_d = os.path.dirname(norm_target)
+                if os.path.isdir(parent_d):
+                    caller_dirty.update(_inspect_git_dirty_files(parent_d))
+
+        shared_trees: list[dict[str, Any]] = []
+        other_dirty: set[str] = set()
+        overlapping_dirty: set[str] = set()
+
+        for rid, prof in profiles.items():
+            if eff_caller and rid == eff_caller:
+                continue
+            matched_keys = sorted(target_keys & set(prof["repo_keys"]))
+            path_hit = any(
+                storage._paths_overlap(tp, op)
+                for tp in target_paths
+                for op in prof["all_paths"]
+            )
+            if not matched_keys and not path_hit:
+                continue
+
+            prof_dirty = set(prof["dirty_files"])
+            overlap_with_caller = sorted(caller_dirty & prof_dirty)
+            other_dirty.update(prof_dirty)
+            overlapping_dirty.update(overlap_with_caller)
+            shared_trees.append({
+                "root_chat_id": rid,
+                "active_regia_id": prof["active_regia_id"],
+                "project_title": prof["project_title"],
+                "project_tag": prof["project_tag"],
+                "entity_id": prof["entity_id"],
+                "entity_name": prof["entity_name"],
+                "isolation_tier": prof["isolation_tier"],
+                "workspace_path": prof["workspace_path"],
+                "shared_repo_keys": matched_keys or prof["repo_keys"],
+                "dirty_files": prof["dirty_files"],
+                "overlapping_dirty_files": overlap_with_caller,
+            })
+
+        # If no single caller was inferred (e.g. external folder check across >=2 active trees), also include pairwise overlaps
+        if not eff_caller and len(shared_trees) >= 2:
+            seen_d: set[str] = set()
+            for st in shared_trees:
+                cur_d = set(st["dirty_files"])
+                overlapping_dirty.update(seen_d & cur_d)
+                seen_d.update(cur_d)
+
+        status = "OVERLAP_DETECTED" if overlapping_dirty else ("SHARED_REPO" if shared_trees else "CLEAN")
+        return {
+            "status": status,
+            "target": norm_target or None,
+            "target_repo_key": target_repo_key or ( sorted(target_keys)[0] if target_keys else None ),
+            "caller_root_id": eff_caller,
+            "has_shared_repo": bool(shared_trees),
+            "has_dirty_overlap": bool(overlapping_dirty),
+            "shared_trees": shared_trees,
+            "overlapping_dirty_files": sorted(overlapping_dirty),
+            "other_dirty_files": sorted(other_dirty),
+            "caller_dirty_files": sorted(caller_dirty),
+        }
+
+    # Machine-wide scan across all active trees
+    by_repo_key: dict[str, list[dict[str, Any]]] = {}
+    for prof in profiles.values():
+        keys = prof["repo_keys"] or prof["all_paths"][:1]
+        for rk in keys:
+            by_repo_key.setdefault(rk, []).append(prof)
+
+    shared_groups: list[dict[str, Any]] = []
+    shared_trees_map: dict[str, dict[str, Any]] = {}
+    all_overlapping: set[str] = set()
+    all_other_dirty: set[str] = set()
+
+    # Also detect path-overlapping trees even if repo_keys differed
+    rids = sorted(profiles.keys())
+    pair_shared_rids: set[str] = set()
+    for i, r_a in enumerate(rids):
+        for r_b in rids[i + 1:]:
+            shared, skeys = _trees_share_repo_or_paths(profiles[r_a], profiles[r_b])
+            if shared:
+                pair_shared_rids.add(r_a)
+                pair_shared_rids.add(r_b)
+                ov = set(profiles[r_a]["dirty_files"]) & set(profiles[r_b]["dirty_files"])
+                all_overlapping.update(ov)
+
+    for rk, group_profs in sorted(by_repo_key.items()):
+        if len(group_profs) < 2:
+            continue
+        seen_files: set[str] = set()
+        group_overlap: set[str] = set()
+        for gp in group_profs:
+            g_dirty = set(gp["dirty_files"])
+            group_overlap.update(seen_files & g_dirty)
+            seen_files.update(g_dirty)
+            all_other_dirty.update(g_dirty)
+        all_overlapping.update(group_overlap)
+        shared_groups.append({
+            "repo_key": rk,
+            "active_roots": [gp["root_chat_id"] for gp in group_profs],
+            "project_titles": [gp["project_title"] for gp in group_profs],
+            "entities": sorted({gp["entity_id"] for gp in group_profs if gp["entity_id"]}),
+            "overlapping_dirty_files": sorted(group_overlap),
+            "dirty_files": sorted(seen_files),
+        })
+
+    for rid in sorted(pair_shared_rids):
+        prof = profiles[rid]
+        peers = [p for oid, p in profiles.items() if oid != rid and _trees_share_repo_or_paths(prof, p)[0]]
+        peer_dirty = set().union(*(set(p["dirty_files"]) for p in peers)) if peers else set()
+        ov_here = sorted(set(prof["dirty_files"]) & peer_dirty)
+        all_other_dirty.update(prof["dirty_files"])
+        shared_trees_map[rid] = {
+            "root_chat_id": rid,
+            "active_regia_id": prof["active_regia_id"],
+            "project_title": prof["project_title"],
+            "project_tag": prof["project_tag"],
+            "entity_id": prof["entity_id"],
+            "entity_name": prof["entity_name"],
+            "isolation_tier": prof["isolation_tier"],
+            "workspace_path": prof["workspace_path"],
+            "shared_repo_keys": prof["repo_keys"],
+            "dirty_files": prof["dirty_files"],
+            "overlapping_dirty_files": ov_here,
+        }
+
+    shared_list = list(shared_trees_map.values())
+    status = "OVERLAP_DETECTED" if all_overlapping else ("SHARED_REPO" if shared_list else "CLEAN")
+    return {
+        "status": status,
+        "target": None,
+        "target_repo_key": None,
+        "caller_root_id": None,
+        "has_shared_repo": bool(shared_list),
+        "has_dirty_overlap": bool(all_overlapping),
+        "shared_trees": shared_list,
+        "overlapping_dirty_files": sorted(all_overlapping),
+        "other_dirty_files": sorted(all_other_dirty),
+        "caller_dirty_files": [],
+        "shared_repo_groups": shared_groups,
+    }
+
+
+def validate_tier_attachment(reg: dict, entity: dict, tree: dict, force_tier: bool = False) -> None:
+    """
+    Enforces Zero-Leak tier boundaries when attaching a Matrioska tree to a Company Entity:
+    - NEVER allow public_oss and enterprise_client to mix (even with --force-tier).
+    - Refuse mixing public_oss with internal_platform unless --force-tier is explicitly passed.
+    """
+    target_eid = str(entity.get("entity_id") or "")
+    target_tier = str(entity.get("isolation_tier") or "internal_platform")
+    prev_eid = str(tree.get("entity_id") or "").strip()
+    if not prev_eid or prev_eid == target_eid:
+        return
+
+    prev_entity = (reg.get("entities") or {}).get(prev_eid)
+    if not isinstance(prev_entity, dict):
+        return
+    prev_tier = str(prev_entity.get("isolation_tier") or "internal_platform")
+    if prev_tier == target_tier:
+        return
+
+    tiers_pair = {prev_tier, target_tier}
+    if tiers_pair == {"public_oss", "enterprise_client"}:
+        raise ValueError(
+            f"Zero-Leak tier violation: tree '{tree.get('project_title') or tree.get('root_chat_id')}' belongs to "
+            f"'{prev_eid}' ({prev_tier}) and can NEVER be attached to '{target_eid}' ({target_tier}), even with --force-tier."
+        )
+
+    if "public_oss" in tiers_pair and not force_tier:
+        raise ValueError(
+            f"Zero-Leak tier boundary: refusing to move tree '{tree.get('project_title') or tree.get('root_chat_id')}' "
+            f"between '{prev_tier}' ('{prev_eid}') and '{target_tier}' ('{target_eid}') without explicit --force-tier."
+        )
+
+
+def _attach_root_in_reg(
+    reg: dict,
+    entity: dict,
+    raw_root_id: str,
+    *,
+    summary: str = "",
+    force_tier: bool = False,
+    ts: str = "",
+) -> str:
+    root_id = resolve_tree_root_id(reg, raw_root_id)
+    if not root_id:
+        raise ValueError(f"Matrioska tree '{raw_root_id}' not found in registry.json.")
+    tree = reg["trees"][root_id]
+    validate_tier_attachment(reg, entity, tree, force_tier=force_tier)
+
+    now_ts = ts or storage.now_iso()
+    entity_id = entity["entity_id"]
+    prev_eid = str(tree.get("entity_id") or "").strip()
+    if prev_eid and prev_eid != entity_id:
+        prev_ent = (reg.get("entities") or {}).get(prev_eid)
+        if isinstance(prev_ent, dict):
+            prev_roots = prev_ent.get("regia_roots") or []
+            if root_id in prev_roots:
+                prev_roots.remove(root_id)
+            prev_dir_id = str(prev_ent.get("director_chat_id") or "").strip()
+            if prev_dir_id and prev_dir_id in (reg.get("nodes") or {}):
+                reg["nodes"][prev_dir_id]["children_ids"] = list(prev_roots)
+            prev_ent["updated_at"] = now_ts
+
+    tree["entity_id"] = entity_id
+    roots = entity.setdefault("regia_roots", [])
+    if root_id not in roots:
+        roots.append(root_id)
+
+    rollups = entity.setdefault("rollups", {})
+    clean_sum = str(summary or "").strip()
+    if clean_sum or root_id not in rollups:
+        default_sum = clean_sum or f"Attached Orchestrator '{tree.get('project_title') or root_id}'."
+        rollups[root_id] = {"summary": default_sum, "updated_at": now_ts}
+
+    dir_cid = str(entity.get("director_chat_id") or "").strip()
+    if dir_cid and dir_cid in (reg.get("nodes") or {}):
+        reg["nodes"][dir_cid]["children_ids"] = list(roots)
+        reg["nodes"][dir_cid]["updated_at"] = now_ts
+
+    entity["updated_at"] = now_ts
+    return root_id
+
+
+def _sync_state_file_entity_id(state_dir: str | None, entity_id: str | None) -> None:
+    if not state_dir:
+        return
+    st_path = os.path.join(os.path.abspath(state_dir), "GOD_MODE_STATE.json")
+    if not os.path.isfile(st_path):
+        return
+    try:
+        _, st = storage.load_state(state_dir)
+        if st.get("entity_id") != entity_id:
+            st["entity_id"] = entity_id
+            storage.save_json_atomic(st_path, st)
+    except OSError:
+        pass
+
+
+def get_entity_peer_context(reg: dict, root_chat_id: str) -> dict[str, Any] | None:
+    """
+    Returns strictly entity-scoped Director, active Sister Regie, and open Convoys
+    for a given Matrioska tree root_chat_id (never leaks other entities).
+    """
+    storage.normalize_registry_schema(reg)
+    trees = reg.get("trees") or {}
+    nodes = reg.get("nodes") or {}
+    tree = trees.get(root_chat_id)
+    if not isinstance(tree, dict):
+        return None
+    entity_id = str(tree.get("entity_id") or "").strip()
+    if not entity_id:
+        return None
+    entity = (reg.get("entities") or {}).get(entity_id)
+    if not isinstance(entity, dict):
+        return None
+
+    director_info: dict[str, Any] | None = None
+    dir_cid = str(entity.get("director_chat_id") or "").strip()
+    if dir_cid:
+        dir_node = nodes.get(dir_cid) or {}
+        dir_status = str(dir_node.get("status") or "ACTIVE")
+        if dir_status not in ("DONE", "ARCHIVED"):
+            dir_title = str(
+                dir_node.get("title")
+                or naming.format_chat_title(
+                    entity["entity_name"],
+                    "director",
+                    "operations",
+                    entity["entity_name"],
+                    project_tag=entity.get("entity_tag"),
+                    seq_label="**D",
+                )
+            ).strip()
+            director_info = {
+                "chat_id": dir_cid,
+                "title": dir_title,
+                "role": "director",
+                "seq_label": "**D",
+                "status": dir_status,
+                "status_emoji": naming.status_emoji(dir_status),
+                "entity_id": entity_id,
+            }
+
+    sister_regie: list[dict[str, Any]] = []
+    for s_root in entity.get("regia_roots") or []:
+        if s_root == root_chat_id:
+            continue
+        s_tree = trees.get(s_root)
+        if not isinstance(s_tree, dict) or s_tree.get("status") == "CLOSED":
+            continue
+        if s_tree.get("entity_id") != entity_id:
+            continue
+        s_cid = str(s_tree.get("active_regia_id") or s_root).strip()
+        s_node = nodes.get(s_cid) or {}
+        s_status = str(s_node.get("status") or "ACTIVE")
+        if s_status in ("DONE", "ARCHIVED"):
+            continue
+        s_title = str(
+            s_node.get("title")
+            or naming.format_chat_title(
+                s_tree.get("project_title") or "Project",
+                "regia",
+                "custom",
+                s_tree.get("project_title") or "Project",
+                project_tag=s_tree.get("project_tag"),
+                seq_label="*0",
+            )
+        ).strip()
+        sister_regie.append({
+            "root_chat_id": s_root,
+            "chat_id": s_cid,
+            "title": s_title,
+            "project_title": s_tree.get("project_title") or "",
+            "project_tag": s_tree.get("project_tag") or "",
+            "role": "sister_regia",
+            "seq_label": "*0",
+            "status": s_status,
+            "status_emoji": naming.status_emoji(s_status),
+            "entity_id": entity_id,
+        })
+
+    incoming_convoys: list[dict[str, Any]] = []
+    outgoing_convoys: list[dict[str, Any]] = []
+    for cv in (reg.get("convoys") or {}).values():
+        if not isinstance(cv, dict) or cv.get("entity_id") != entity_id:
+            continue
+        if cv.get("status") == "CLOSED":
+            continue
+        if cv.get("to_root_id") == root_chat_id:
+            incoming_convoys.append(dict(cv))
+        elif cv.get("from_root_id") == root_chat_id:
+            outgoing_convoys.append(dict(cv))
+
+    incoming_convoys.sort(key=lambda c: str(c.get("created_at") or ""))
+    outgoing_convoys.sort(key=lambda c: str(c.get("created_at") or ""))
+    return {
+        "entity": entity,
+        "entity_id": entity_id,
+        "director": director_info,
+        "sister_regie": sister_regie,
+        "open_convoys": incoming_convoys,
+        "outgoing_convoys": outgoing_convoys,
+    }
+
+
+def get_director_org_context(reg: dict, director_chat_id: str) -> dict[str, Any] | None:
+    """Returns entity org summary for a **D Company Director chat."""
+    storage.normalize_registry_schema(reg)
+    node = (reg.get("nodes") or {}).get(director_chat_id) or {}
+    entity_id = str(node.get("entity_id") or "").strip()
+    entities = reg.get("entities") or {}
+    entity = entities.get(entity_id) if entity_id else None
+    if not isinstance(entity, dict):
+        entity = next(
+            (e for e in entities.values() if isinstance(e, dict) and e.get("director_chat_id") == director_chat_id),
+            None,
+        )
+    if not isinstance(entity, dict):
+        return None
+    return build_single_entity_status(reg, entity["entity_id"], include_customs=False)
+
+
+def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool = True) -> dict[str, Any]:
+    storage.normalize_registry_schema(reg)
+    entities = reg.get("entities") or {}
+    entity = entities.get(entity_id)
+    if not isinstance(entity, dict):
+        raise ValueError(f"Entity '{entity_id}' not found in registry.json.")
+
+    trees = reg.get("trees") or {}
+    nodes = reg.get("nodes") or {}
+    linked_regie: list[dict[str, Any]] = []
+    for root_id in entity.get("regia_roots") or []:
+        t_meta = trees.get(root_id)
+        if not isinstance(t_meta, dict):
+            continue
+        active_cid = str(t_meta.get("active_regia_id") or root_id)
+        r_node = nodes.get(active_cid) or {}
+        r_title = str(r_node.get("title") or t_meta.get("project_title") or root_id[:8]).strip()
+        active_kids = tree_registry.count_active_children(reg, root_id)
+        rollup = (entity.get("rollups") or {}).get(root_id) or {}
+        linked_regie.append({
+            "root_chat_id": root_id,
+            "active_regia_id": active_cid,
+            "title": r_title,
+            "project_title": t_meta.get("project_title") or "",
+            "project_tag": t_meta.get("project_tag") or "",
+            "status": t_meta.get("status") or "ACTIVE",
+            "node_status": r_node.get("status") or "ACTIVE",
+            "workspace_path": t_meta.get("workspace_path") or "",
+            "active_children_count": active_kids,
+            "rollup": rollup,
+            "markdown_link": f"[{r_title}](conversation://{active_cid})",
+        })
+
+    all_convoys = [
+        dict(cv) for cv in (reg.get("convoys") or {}).values()
+        if isinstance(cv, dict) and cv.get("entity_id") == entity_id
+    ]
+    all_convoys.sort(key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""), reverse=True)
+    open_convoys = [cv for cv in all_convoys if cv.get("status") != "CLOSED"]
+
+    dir_cid = str(entity.get("director_chat_id") or "").strip()
+    dir_node = nodes.get(dir_cid) if dir_cid else None
+    out: dict[str, Any] = {
+        "entity_id": entity_id,
+        "entity_name": entity.get("entity_name") or entity_id,
+        "entity_tag": entity.get("entity_tag") or "",
+        "isolation_tier": entity.get("isolation_tier") or "internal_platform",
+        "mission_goal": entity.get("mission_goal") or "",
+        "director_chat_id": dir_cid,
+        "director_title": (dir_node or {}).get("title") or "",
+        "gates": entity.get("gates") or {},
+        "rollups": entity.get("rollups") or {},
+        "regia_roots": list(entity.get("regia_roots") or []),
+        "linked_regie": linked_regie,
+        "active_regie_count": sum(1 for r in linked_regie if r["status"] != "CLOSED"),
+        "open_convoys": open_convoys,
+        "open_convoys_count": len(open_convoys),
+        "all_convoys_count": len(all_convoys),
+        "entity": entity,
+    }
+    if include_customs:
+        out["customs"] = check_shared_repo_customs(reg)
+    return out
+
+
+def cmd_director_init(args: argparse.Namespace) -> int:
+    entity_name = str(args.entity_name or "").strip()
+    if not entity_name:
+        raise ValueError("--entity-name must be non-empty.")
+    tier = str(args.tier or "internal_platform").strip()
+    if tier not in VALID_ISOLATION_TIERS:
+        raise ValueError(f"Invalid --tier '{tier}'. Choose from {VALID_ISOLATION_TIERS}.")
+
+    entity_id = normalize_entity_id(getattr(args, "entity_id", None), entity_name)
+    entity_tag = naming.make_project_tag(getattr(args, "entity_tag", None) or entity_name, 12)
+    goal = str(getattr(args, "goal", "") or "").strip()
+    dir_cid = str(getattr(args, "director_chat_id", "") or "").strip()
+    raw_roots = [str(r).strip() for r in (getattr(args, "attach_roots", None) or []) if str(r).strip()]
+    force_tier = bool(getattr(args, "force_tier", False))
+
+    result_holder: dict[str, Any] = {}
+    synced_state_dirs: list[tuple[str, str]] = []
+
+    def _mutate(reg: dict) -> dict:
+        ts = storage.now_iso()
+        entities = reg.setdefault("entities", {})
+        nodes = reg.setdefault("nodes", {})
+        existing = entities.get(entity_id) if isinstance(entities.get(entity_id), dict) else {}
+
+        eff_dir_cid = dir_cid or str(existing.get("director_chat_id") or "").strip()
+        entity = {
+            "entity_id": entity_id,
+            "entity_name": entity_name,
+            "entity_tag": entity_tag,
+            "isolation_tier": tier,
+            "mission_goal": goal if goal else str(existing.get("mission_goal") or ""),
+            "director_chat_id": eff_dir_cid,
+            "regia_roots": list(existing.get("regia_roots") or []),
+            "gates": existing.get("gates") if isinstance(existing.get("gates"), dict) else _default_gates(ts),
+            "rollups": existing.get("rollups") if isinstance(existing.get("rollups"), dict) else {},
+            "created_at": existing.get("created_at") or ts,
+            "updated_at": ts,
+        }
+        for gk, gdef in _default_gates(ts).items():
+            entity["gates"].setdefault(gk, gdef)
+        entities[entity_id] = entity
+
+        attached_now: list[str] = []
+        for r_id in raw_roots:
+            resolved_rid = _attach_root_in_reg(reg, entity, r_id, force_tier=force_tier, ts=ts)
+            attached_now.append(resolved_rid)
+            t_sdir = (reg["trees"].get(resolved_rid) or {}).get("state_dir")
+            if t_sdir:
+                synced_state_dirs.append((t_sdir, entity_id))
+
+        director_title = ""
+        if eff_dir_cid:
+            prev_dnode = nodes.get(eff_dir_cid) or {}
+            d_gen = int(prev_dnode.get("generation") or 1)
+            d_created = prev_dnode.get("created_at") or ts
+            d_code = prev_dnode.get("date_code") or naming.compact_date_code(d_created)
+            director_title = naming.format_chat_title(
+                entity_name,
+                "director",
+                "operations",
+                entity_name,
+                generation=d_gen,
+                project_tag=entity_tag,
+                seq_label="**D",
+                date_code=d_code,
+            )
+            nodes[eff_dir_cid] = {
+                **prev_dnode,
+                "chat_id": eff_dir_cid,
+                "root_chat_id": eff_dir_cid,
+                "parent_chat_id": None,
+                "children_ids": list(entity["regia_roots"]),
+                "depth": 0,
+                "role": "director",
+                "entity_id": entity_id,
+                "slug": "director",
+                "domain": "operations",
+                "project_tag": entity_tag,
+                "seq_num": 0,
+                "seq_label": "**D",
+                "created_at": d_created,
+                "date_code": d_code,
+                "title": director_title,
+                "model": prev_dnode.get("model") or "pro",
+                "project_id": os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip() or prev_dnode.get("project_id") or "",
+                "project_name": entity_name,
+                "workspace_path": prev_dnode.get("workspace_path") or "",
+                "owned_paths": [],
+                "generation": d_gen,
+                "status": "ACTIVE",
+                "updated_at": ts,
+            }
+
+        rebuild_protected_repos(reg)
+        result_holder["entity"] = entity
+        result_holder["attached_roots"] = attached_now
+        result_holder["director_title"] = director_title
+        return reg
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    write_protected_repos_snapshot(updated)
+    for sdir, eid in synced_state_dirs:
+        _sync_state_file_entity_id(sdir, eid)
+
+    out = {
+        "status": "DIRECTOR_INITIALIZED",
+        "entity_id": entity_id,
+        "entity": result_holder["entity"],
+        "attached_roots": result_holder["attached_roots"],
+    }
+    if result_holder.get("director_title"):
+        out["director_title"] = result_holder["director_title"]
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_director_attach(args: argparse.Namespace) -> int:
+    entity_id = normalize_entity_id(args.entity_id) if not str(args.entity_id).startswith("ent-") else str(args.entity_id).strip()
+    raw_root = str(args.root_id or "").strip()
+    summary = str(getattr(args, "summary", "") or "").strip()
+    force_tier = bool(getattr(args, "force_tier", False))
+
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        entities = reg.get("entities") or {}
+        if entity_id not in entities:
+            raise ValueError(f"Entity '{entity_id}' not found. Run 'director-init' first.")
+        entity = entities[entity_id]
+        resolved_rid = _attach_root_in_reg(reg, entity, raw_root, summary=summary, force_tier=force_tier)
+        rebuild_protected_repos(reg)
+        holder["root_chat_id"] = resolved_rid
+        holder["entity"] = entity
+        holder["state_dir"] = (reg["trees"].get(resolved_rid) or {}).get("state_dir")
+        return reg
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    write_protected_repos_snapshot(updated)
+    _sync_state_file_entity_id(holder.get("state_dir"), entity_id)
+
+    out = {
+        "status": "ATTACHED",
+        "entity_id": entity_id,
+        "root_chat_id": holder["root_chat_id"],
+        "isolation_tier": holder["entity"]["isolation_tier"],
+        "regia_roots": holder["entity"]["regia_roots"],
+        "rollup": holder["entity"]["rollups"].get(holder["root_chat_id"]),
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_director_detach(args: argparse.Namespace) -> int:
+    entity_id = normalize_entity_id(args.entity_id) if not str(args.entity_id).startswith("ent-") else str(args.entity_id).strip()
+    raw_root = str(args.root_id or "").strip()
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        entities = reg.get("entities") or {}
+        if entity_id not in entities:
+            raise ValueError(f"Entity '{entity_id}' not found.")
+        entity = entities[entity_id]
+        resolved_rid = resolve_tree_root_id(reg, raw_root) or raw_root
+        ts = storage.now_iso()
+
+        roots = entity.setdefault("regia_roots", [])
+        was_present = resolved_rid in roots
+        while resolved_rid in roots:
+            roots.remove(resolved_rid)
+
+        t_meta = (reg.get("trees") or {}).get(resolved_rid)
+        if isinstance(t_meta, dict) and t_meta.get("entity_id") == entity_id:
+            t_meta["entity_id"] = None
+            holder["state_dir"] = t_meta.get("state_dir")
+
+        dir_cid = str(entity.get("director_chat_id") or "").strip()
+        if dir_cid and dir_cid in (reg.get("nodes") or {}):
+            reg["nodes"][dir_cid]["children_ids"] = list(roots)
+            reg["nodes"][dir_cid]["updated_at"] = ts
+
+        entity["updated_at"] = ts
+        rebuild_protected_repos(reg)
+        holder["root_chat_id"] = resolved_rid
+        holder["detached"] = was_present
+        holder["regia_roots"] = list(roots)
+        return reg
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    write_protected_repos_snapshot(updated)
+    if holder.get("state_dir"):
+        _sync_state_file_entity_id(holder["state_dir"], None)
+
+    out = {
+        "status": "DETACHED",
+        "entity_id": entity_id,
+        "root_chat_id": holder["root_chat_id"],
+        "detached": holder["detached"],
+        "regia_roots": holder["regia_roots"],
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_director_gate(args: argparse.Namespace) -> int:
+    entity_id = normalize_entity_id(args.entity_id) if not str(args.entity_id).startswith("ent-") else str(args.entity_id).strip()
+    gate = str(args.gate or "").strip().lower()
+    if gate not in VALID_GATES:
+        raise ValueError(f"Invalid --gate '{gate}'. Choose from {VALID_GATES}.")
+    state_str = str(args.state or "").strip().lower()
+    if state_str not in ("locked", "unlocked"):
+        raise ValueError("Invalid --state: choose 'locked' or 'unlocked'.")
+    locked_val = state_str == "locked"
+    note = str(getattr(args, "note", "") or "").strip()
+
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        entities = reg.get("entities") or {}
+        if entity_id not in entities:
+            raise ValueError(f"Entity '{entity_id}' not found.")
+        entity = entities[entity_id]
+        ts = storage.now_iso()
+        gates = entity.setdefault("gates", _default_gates(ts))
+        gates[gate] = {
+            "locked": locked_val,
+            "note": note or ("Gate locked" if locked_val else "Approved by human"),
+            "updated_at": ts,
+        }
+        entity["updated_at"] = ts
+        holder["gate_entry"] = gates[gate]
+        holder["entity_name"] = entity.get("entity_name") or entity_id
+        return reg
+
+    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    out = {
+        "status": "GATE_UPDATED",
+        "entity_id": entity_id,
+        "entity_name": holder["entity_name"],
+        "gate": gate,
+        "locked": locked_val,
+        "state": state_str,
+        "gate_entry": holder["gate_entry"],
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_director_status(args: argparse.Namespace) -> int:
+    reg = alerts_spool.overlay_spooled_alerts(
+        storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    )
+    raw_eid = str(getattr(args, "entity_id", "") or "").strip()
+    if raw_eid:
+        eid = raw_eid if raw_eid in (reg.get("entities") or {}) else normalize_entity_id(raw_eid)
+        report = build_single_entity_status(reg, eid, include_customs=True)
+        if getattr(args, "json", False):
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            print(f"Company Director [{report['entity_name']}] ({report['entity_id']} | tier={report['isolation_tier']})")
+            gates_txt = ", ".join(
+                f"{gk}={'LOCKED' if gv.get('locked') else 'UNLOCKED'}"
+                for gk, gv in (report.get("gates") or {}).items()
+            )
+            print(f"- Gates: {gates_txt}")
+            for r in report["linked_regie"]:
+                print(f"- Regia {r['markdown_link']} [{r['status']}] (active children={r['active_children_count']})")
+            print(f"- Open Convoys: {report['open_convoys_count']} | Customs: {report['customs']['status']}")
+        return 0
+
+    entities_map = reg.get("entities") or {}
+    summaries = [build_single_entity_status(reg, eid, include_customs=False) for eid in sorted(entities_map.keys())]
+    customs = check_shared_repo_customs(reg)
+    report_all = {
+        "entities_count": len(summaries),
+        "open_convoys_count": sum(s["open_convoys_count"] for s in summaries),
+        "entities": summaries,
+        "customs": customs,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(report_all, ensure_ascii=False, indent=2))
+    else:
+        print(f"God Mode Company Directors: {report_all['entities_count']} entity(s), open_convoys={report_all['open_convoys_count']}, customs={customs['status']}")
+        for s in summaries:
+            print(f"- {s['entity_name']} ({s['entity_id']}, {s['isolation_tier']}): regie={len(s['linked_regie'])}, open_convoys={s['open_convoys_count']}")
+    return 0
+
+
+def cmd_convoy_create(args: argparse.Namespace) -> int:
+    raw_eid = str(args.entity_id or "").strip()
+    title = str(args.title or "").strip()
+    if not title:
+        raise ValueError("--title must be non-empty.")
+    goal = str(getattr(args, "goal", "") or "").strip()
+    step_note = str(getattr(args, "step_note", "") or "").strip()
+    artifacts = [str(p).strip() for p in (getattr(args, "artifacts", None) or []) if str(p).strip()]
+
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        entities = reg.get("entities") or {}
+        eid = raw_eid if raw_eid in entities else normalize_entity_id(raw_eid)
+        if eid not in entities:
+            raise ValueError(f"Entity '{raw_eid}' not found in registry.json.")
+        entity = entities[eid]
+
+        from_root = resolve_tree_root_id(reg, args.from_root)
+        to_root = resolve_tree_root_id(reg, args.to_root)
+        if not from_root or from_root not in reg["trees"]:
+            raise ValueError(f"--from-root '{args.from_root}' not found in registry.json.")
+        if not to_root or to_root not in reg["trees"]:
+            raise ValueError(f"--to-root '{args.to_root}' not found in registry.json.")
+        if from_root == to_root:
+            raise ValueError("--from-root and --to-root must reference two distinct Orchestrator trees.")
+
+        from_tree = reg["trees"][from_root]
+        to_tree = reg["trees"][to_root]
+        regia_roots = set(entity.get("regia_roots") or [])
+        if from_tree.get("entity_id") != eid or from_root not in regia_roots:
+            raise ValueError(
+                f"Zero-Leak command-chain violation: source tree '{from_root}' does not belong to entity '{eid}'."
+            )
+        if to_tree.get("entity_id") != eid or to_root not in regia_roots:
+            raise ValueError(
+                f"Zero-Leak command-chain violation: target tree '{to_root}' does not belong to entity '{eid}'."
+            )
+
+        ts = storage.now_iso()
+        convoy_id = f"cv-{uuid.uuid4().hex[:8]}"
+        while convoy_id in (reg.get("convoys") or {}):
+            convoy_id = f"cv-{uuid.uuid4().hex[:8]}"
+
+        eff_goal = goal or str(entity.get("mission_goal") or "")
+        convoy = {
+            "convoy_id": convoy_id,
+            "entity_id": eid,
+            "title": title,
+            "mission_goal": eff_goal,
+            "from_root_id": from_root,
+            "to_root_id": to_root,
+            "status": "OPEN",
+            "step_note": step_note,
+            "artifact_paths": artifacts,
+            "created_at": ts,
+            "updated_at": ts,
+        }
+        reg.setdefault("convoys", {})[convoy_id] = convoy
+
+        from_tag = from_tree.get("project_tag") or from_tree.get("project_title") or from_root[:8]
+        to_tag = to_tree.get("project_tag") or to_tree.get("project_title") or to_root[:8]
+        note_sfx = f" — {step_note}" if step_note else ""
+        rollups = entity.setdefault("rollups", {})
+        rollups[from_root] = {
+            "summary": f"[Convoy {convoy_id} -> {to_tag}] Dispatched: {title}{note_sfx}",
+            "updated_at": ts,
+        }
+        rollups[to_root] = {
+            "summary": f"[Convoy {convoy_id} OPEN from {from_tag}] {title}{note_sfx}",
+            "updated_at": ts,
+        }
+        entity["updated_at"] = ts
+
+        holder["convoy"] = convoy
+        holder["from_chat_id"] = str(from_tree.get("active_regia_id") or from_root)
+        holder["from_project_id"] = str(from_tree.get("project_id") or "")
+        holder["to_chat_id"] = str(to_tree.get("active_regia_id") or to_root)
+        holder["to_project_id"] = str(to_tree.get("project_id") or "")
+        return reg
+
+    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    cv = holder["convoy"]
+    msg_parts = [f"[Convoy {cv['convoy_id']}] {cv['title']}"]
+    if cv["step_note"]:
+        msg_parts.append(f"Step: {cv['step_note']}")
+    if cv["mission_goal"]:
+        msg_parts.append(f"Goal: {cv['mission_goal']}")
+    bridge_msg = bridge_locks.write_bridge_message(
+        from_chat_id=holder["from_chat_id"],
+        from_project_id=holder["from_project_id"],
+        to_chat_id=holder["to_chat_id"],
+        to_project_id=holder["to_project_id"],
+        kind="DISPATCH",
+        summary=" | ".join(msg_parts),
+        artifact_paths=cv["artifact_paths"],
+        hop_count=0,
+    )
+
+    out = {
+        "status": "CONVOY_CREATED",
+        "convoy_id": cv["convoy_id"],
+        "convoy": cv,
+        "dispatched_to_chat_id": holder["to_chat_id"],
+        "bridge_message_id": bridge_msg.get("id"),
+        "bridge_message": bridge_msg,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_convoy_advance(args: argparse.Namespace) -> int:
+    convoy_id = str(args.convoy_id or "").strip()
+    new_status = str(args.status or "").strip().upper()
+    if new_status not in VALID_CONVOY_STATUSES:
+        raise ValueError(f"Invalid --status '{new_status}'. Choose from {VALID_CONVOY_STATUSES}.")
+    step_note = str(getattr(args, "step_note", "") or "").strip()
+    notify_back = bool(getattr(args, "notify_back", False))
+    extra_artifacts = [str(p).strip() for p in (getattr(args, "artifacts", None) or []) if str(p).strip()]
+    should_report_back = notify_back or new_status in ("READY_FOR_REVIEW", "CLOSED")
+
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        convoys = reg.get("convoys") or {}
+        if convoy_id not in convoys:
+            raise ValueError(f"Convoy '{convoy_id}' not found in registry.json.")
+        cv = convoys[convoy_id]
+        ts = storage.now_iso()
+        cv["status"] = new_status
+        if step_note:
+            cv["step_note"] = step_note
+        existing_arts = list(cv.get("artifact_paths") or [])
+        for ap in extra_artifacts:
+            if ap not in existing_arts:
+                existing_arts.append(ap)
+        cv["artifact_paths"] = existing_arts
+        cv["updated_at"] = ts
+
+        eid = cv.get("entity_id")
+        entity = (reg.get("entities") or {}).get(eid) if eid else None
+        from_root = cv.get("from_root_id") or ""
+        to_root = cv.get("to_root_id") or ""
+        from_tree = (reg.get("trees") or {}).get(from_root) or {}
+        to_tree = (reg.get("trees") or {}).get(to_root) or {}
+
+        eff_note = cv.get("step_note") or new_status
+        if isinstance(entity, dict):
+            rollups = entity.setdefault("rollups", {})
+            if to_root:
+                rollups[to_root] = {
+                    "summary": f"[Convoy {convoy_id} {new_status}] {cv['title']} — {eff_note}",
+                    "updated_at": ts,
+                }
+            if should_report_back and from_root:
+                to_tag = to_tree.get("project_tag") or to_tree.get("project_title") or to_root[:8]
+                rollups[from_root] = {
+                    "summary": f"[Convoy {convoy_id} {new_status} from {to_tag}] {cv['title']} — {eff_note}",
+                    "updated_at": ts,
+                }
+            entity["updated_at"] = ts
+
+        holder["convoy"] = dict(cv)
+        holder["from_chat_id"] = str(from_tree.get("active_regia_id") or from_root)
+        holder["from_project_id"] = str(from_tree.get("project_id") or "")
+        holder["to_chat_id"] = str(to_tree.get("active_regia_id") or to_root)
+        holder["to_project_id"] = str(to_tree.get("project_id") or "")
+        return reg
+
+    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    cv = holder["convoy"]
+    bridge_msg = None
+    if should_report_back and holder.get("from_chat_id"):
+        note_txt = f" — {cv['step_note']}" if cv.get("step_note") else ""
+        bridge_msg = bridge_locks.write_bridge_message(
+            from_chat_id=holder["to_chat_id"] or cv["to_root_id"],
+            from_project_id=holder["to_project_id"],
+            to_chat_id=holder["from_chat_id"],
+            to_project_id=holder["from_project_id"],
+            kind="REPORT",
+            summary=f"[Convoy {convoy_id} {new_status}] {cv['title']}{note_txt}",
+            artifact_paths=cv.get("artifact_paths") or [],
+            hop_count=0,
+        )
+
+    out: dict[str, Any] = {
+        "status": "CONVOY_UPDATED",
+        "convoy_id": convoy_id,
+        "convoy": cv,
+        "reported_back": bool(bridge_msg),
+    }
+    if bridge_msg:
+        out["reported_to_chat_id"] = holder["from_chat_id"]
+        out["bridge_message_id"] = bridge_msg.get("id")
+        out["bridge_message"] = bridge_msg
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_convoy_list(args: argparse.Namespace) -> int:
+    reg = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    raw_eid = str(getattr(args, "entity_id", "") or "").strip()
+    eid_filter = ""
+    if raw_eid:
+        eid_filter = raw_eid if raw_eid in (reg.get("entities") or {}) else normalize_entity_id(raw_eid)
+    st_filter = str(getattr(args, "status", "") or "").strip().upper()
+
+    items: list[dict[str, Any]] = []
+    for cv in (reg.get("convoys") or {}).values():
+        if not isinstance(cv, dict):
+            continue
+        if eid_filter and cv.get("entity_id") != eid_filter:
+            continue
+        if st_filter and str(cv.get("status") or "").upper() != st_filter:
+            continue
+        items.append(dict(cv))
+    items.sort(key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""), reverse=True)
+
+    out = {
+        "entity_id": eid_filter or None,
+        "count": len(items),
+        "open_count": sum(1 for c in items if c.get("status") != "CLOSED"),
+        "convoys": items,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    elif not items:
+        print("No convoys found.")
+    else:
+        for c in items:
+            print(f"- {c['convoy_id']} [{c['status']}] ({c['entity_id']}) {c['from_root_id']} -> {c['to_root_id']}: {c['title']}")
+    return 0
+
+
+def cmd_refinery_check(args: argparse.Namespace) -> int:
+    reg = alerts_spool.overlay_spooled_alerts(
+        storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    )
+    refresh_protected_repos_from_disk()
+    report = check_shared_repo_customs(
+        reg,
+        target_workspace_or_file=getattr(args, "workspace", None),
+        caller_root_id=getattr(args, "root_id", None),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"God Mode Refinery Customs [{report['status']}]: "
+            f"shared_trees={len(report['shared_trees'])}, "
+            f"overlapping_dirty={len(report['overlapping_dirty_files'])}"
+        )
+        for st in report["shared_trees"]:
+            print(f"- {st['project_title']} ({st['root_chat_id']}): dirty={len(st['dirty_files'])}, overlap={st['overlapping_dirty_files']}")
+    return 0

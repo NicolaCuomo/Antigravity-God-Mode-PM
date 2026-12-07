@@ -4,6 +4,26 @@ All notable changes to this plugin are documented in this file following [Keep a
 
 ---
 
+## [2.0.0] - 2026-12-07
+
+### Added
+- **Company / Entity Director (`scripts/gm_core/entity_director.py`, `naming.py`, `cli.py`)**:
+  - Added 4-level organizational hierarchy (`**D Director -> *0 Orchestrators -> *N Children -> *N.M Grandchildren`) via `director-init`, `director-attach`, `director-detach`, `director-gate`, and `director-status` with zero background timers and zero idle token burn.
+  - Added strict Zero-Leak `isolation_tier` boundaries (`public_oss`, `enterprise_client`, `internal_platform`) preventing cross-entity leakage across unrelated companies or public/private repositories.
+  - Added `PreToolUse` Director role guards blocking `director` rooms from directly mutating repository code or spawning operational child rooms, plus Entity-level human approval gates (`spend`, `deploy`, `client_comm`) blocking live deployments when `gates.deploy.locked` is active.
+- **Tracked Cross-Orchestrator Convoys (`convoy-create`, `convoy-advance`, `convoy-list`)**:
+  - Tracks end-to-end work packages across sister Orchestrators of the same Entity (e.g., Client/PM Orchestrator <-> Engineering Orchestrator) with automatic disk-bridge dispatch/return and passive `PreInvocation` / `active-links` visibility.
+- **Multi-Folder Repository Customs (`refinery-check`, `protected_repos.json`, `tree_registry.py`)**:
+  - Resolves canonical physical paths and `git rev-parse --git-common-dir` across all active trees and folders on the machine to detect overlapping uncommitted edits across separate projects or worktrees.
+  - Added lockless `runtime/protected_repos.json` snapshot so even unregistered chats receive a `PreToolUse` `force_ask` prompt before editing `prod_locked` paths owned by an active Orchestrator.
+  - Fixed `register_project_workspace` in `tree_registry.py` so multi-workspace Antigravity `project_id` entries never overwrite the primary `project_name`.
+- **Optional Native Right Side-Panel UI Plugin (`ui_plugin/god-mode-panel/`)**:
+  - Added a zero-dependency native Antigravity `sidecar_sdk` auxiliary pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`, zero `hooks.json` so zero duplicate hook runs) displaying Zero-Leak Entity tabs, live Context Window memory bars, tracked Convoys, interactive Gate lock/unlock toggles, multi-folder customs warnings, and click-to-speak TTS (`Audio: ON/OFF`).
+- **Windows CI Hardening (`.github/workflows/ci.yml`, `gm_core/storage.py`)**:
+  - Added `shell: bash` across CI steps and cross-platform `msvcrt` / fallback file-locking when `fcntl` is unavailable on Windows.
+
+---
+
 ## [1.4.0] - 2026-12-05
 
 ### Added
