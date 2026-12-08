@@ -24,6 +24,12 @@ god-mode-local.json
 *.pem
 *.key
 *.p8
+*.keystore
+
+# Android build artifacts
+android_app/build/
+*.apk
+*.idsig
 
 # OS & editors
 .DS_Store

@@ -657,6 +657,139 @@ class GodModeV20TestSuite(unittest.TestCase):
             audit = security_audit.audit_text(p.read_text(encoding="utf-8"), source_label=rel)
             self.assertEqual(audit["findings"], [], f"Zero-Leak violation in {rel}: {audit['findings']}")
 
+    def test_09_v2_1_director_hold_decide_and_pre_tool_use_enforcement(self) -> None:
+        ws_dir = self.base / "ws_hold"
+        st_dir = self._init_tree("hold", "Hold App", "orch-hold", ws_dir, "proj-hold")
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Hold Org",
+            "--entity-id", "ent-hold",
+            "--director-chat-id", "dir-hold",
+            "--attach-roots", "orch-hold",
+            "--json",
+        ])
+
+        # Register a child chat under orch-hold
+        from gm_core import adapters as gm_adapters
+        def _fake_rpc(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": "child-hold-1"}}
+            return {}
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_fake_rpc):
+            rc_sc, _ = self._run_gm_json([
+                "spawn-child",
+                "--parent", "orch-hold",
+                "--title", "Worker UI",
+                "--domain", "frontend",
+                "--owned-paths", str(ws_dir / "ui"),
+            ])
+        self.assertEqual(rc_sc, 0)
+
+        # Pause orch-hold via director-hold --pause
+        rc_p, out_p = self._run_gm_json([
+            "director-hold",
+            "--chat-id", "orch-hold",
+            "--pause",
+            "--reason", "Director pause test",
+            "--json",
+        ])
+        self.assertEqual(rc_p, 0)
+        self.assertTrue(out_p["paused"])
+
+        expected_reason = "God Mode Director Hold: chat is paused by Company Director. Wait for Resume/Approve."
+        for target_cid in ("orch-hold", "child-hold-1"):
+            r_allow = god_mode_hook.handle_pre_tool_use({
+                "conversationId": target_cid,
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "read_file", "args": {"Path": str(ws_dir / "README.md")}},
+            })
+            self.assertEqual(r_allow["decision"], "allow")
+
+            r_ro = god_mode_hook.handle_pre_tool_use({
+                "conversationId": target_cid,
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
+            })
+            self.assertEqual(r_ro["decision"], "allow")
+
+            w_deny = god_mode_hook.handle_pre_tool_use({
+                "conversationId": target_cid,
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "write_file", "args": {"Path": str(ws_dir / "ui" / "app.tsx"), "Content": "x"}},
+            })
+            self.assertEqual(w_deny["decision"], "deny")
+            self.assertEqual(w_deny["reason"], expected_reason)
+
+            e_deny = god_mode_hook.handle_pre_tool_use({
+                "conversationId": target_cid,
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "edit_file", "args": {"Path": str(ws_dir / "ui" / "app.tsx")}},
+            })
+            self.assertEqual(e_deny["decision"], "deny")
+            self.assertEqual(e_deny["reason"], expected_reason)
+
+            cmd_deny = god_mode_hook.handle_pre_tool_use({
+                "conversationId": target_cid,
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "touch hacked.txt"}},
+            })
+            self.assertEqual(cmd_deny["decision"], "deny")
+            self.assertEqual(cmd_deny["reason"], expected_reason)
+
+        # Resume via director-hold --resume
+        rc_r, out_r = self._run_gm_json([
+            "director-hold",
+            "--chat-id", "orch-hold",
+            "--resume",
+            "--json",
+        ])
+        self.assertEqual(rc_r, 0)
+        self.assertFalse(out_r["paused"])
+
+        w_ok = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-hold-1",
+            "cwd": str(ws_dir),
+            "toolCall": {"name": "write_file", "args": {"Path": str(ws_dir / "ui" / "app.tsx"), "Content": "x"}},
+        })
+        self.assertEqual(w_ok["decision"], "allow")
+
+        # Test director-decide reject/approve on WAITING_HUMAN child
+        self._run_gm_json(["alert", "--chat-id", "child-hold-1", "--reason", "Check build", "--no-notify"])
+        rc_rej, out_rej = self._run_gm_json([
+            "director-decide",
+            "--chat-id", "child-hold-1",
+            "--decision", "reject",
+            "--note", "Hold child",
+            "--json",
+        ])
+        self.assertEqual(rc_rej, 0)
+        self.assertTrue(out_rej["paused"])
+
+        w_rej = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-hold-1",
+            "cwd": str(ws_dir),
+            "toolCall": {"name": "write_file", "args": {"Path": str(ws_dir / "ui" / "app.tsx"), "Content": "x"}},
+        })
+        self.assertEqual(w_rej["decision"], "deny")
+
+        rc_app, out_app = self._run_gm_json([
+            "director-decide",
+            "--chat-id", "child-hold-1",
+            "--decision", "approve",
+            "--note", "Approved",
+            "--json",
+        ])
+        self.assertEqual(rc_app, 0)
+        self.assertFalse(out_app["paused"])
+        self.assertEqual(out_app["status"], "ACTIVE")
+
+        w_app = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-hold-1",
+            "cwd": str(ws_dir),
+            "toolCall": {"name": "write_file", "args": {"Path": str(ws_dir / "ui" / "app.tsx"), "Content": "x"}},
+        })
+        self.assertEqual(w_app["decision"], "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

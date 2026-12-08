@@ -19,12 +19,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PANEL_ROOT = REPO_ROOT / "ui_plugin" / "god-mode-panel"
 SIDECAR_DIR = PANEL_ROOT / "sidecars" / "director"
 DATA_LOADER_MJS = SIDECAR_DIR / "data_loader.mjs"
 MAIN_MJS = SIDECAR_DIR / "main.mjs"
+STANDALONE_SERVER_MJS = SIDECAR_DIR / "standalone_server.mjs"
 INDEX_HTML = SIDECAR_DIR / "index.html"
 
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -163,18 +166,31 @@ class GodModePanelTestSuite(unittest.TestCase):
             f"Unexpected imports in data_loader.mjs: {imported_modules}",
         )
 
-        # Syntax check both ESM files with node --check
-        for mjs in (DATA_LOADER_MJS, MAIN_MJS):
+        # Syntax check all ESM files with node --check
+        for mjs in (DATA_LOADER_MJS, MAIN_MJS, STANDALONE_SERVER_MJS):
             chk = subprocess.run(["node", "--check", str(mjs)], capture_output=True, text=True, timeout=5)
             self.assertEqual(chk.returncode, 0, f"Syntax error in {mjs.name}: {chk.stderr}")
+
+        # Verify standalone_server.mjs uses ONLY built-in Node modules + ./data_loader.mjs
+        srv_src = STANDALONE_SERVER_MJS.read_text(encoding="utf-8")
+        srv_imports = set(re.findall(r"from\s+['\"]([^'\"]+)['\"]", srv_src))
+        self.assertTrue(
+            srv_imports.issubset({"node:http", "node:crypto", "node:fs", "node:path", "node:url", "./data_loader.mjs"}),
+            f"Unexpected imports in standalone_server.mjs: {srv_imports}",
+        )
 
         # Verify main.mjs and index.html contract markers
         main_src = MAIN_MJS.read_text(encoding="utf-8")
         self.assertIn("from 'sidecar_sdk'", main_src)
         self.assertIn("'/api/director'", main_src)
         self.assertIn("'/api/gate'", main_src)
+        self.assertIn("'/api/chat-hold'", main_src)
+        self.assertIn("'/api/decision'", main_src)
 
         html_src = INDEX_HTML.read_text(encoding="utf-8")
+        self.assertIn('<script src="/preload.js"></script>', html_src)
+        self.assertNotIn('href="conversation://', html_src)
+        self.assertIn('data-open-chat', html_src)
         self.assertIn("#0B111E", html_src)
         self.assertIn("#162032", html_src)
         self.assertIn("#0984E3", html_src)
@@ -182,6 +198,8 @@ class GodModePanelTestSuite(unittest.TestCase):
         self.assertIn("document.visibilityState", html_src)
         self.assertIn("/api/director", html_src)
         self.assertIn("/api/gate", html_src)
+        self.assertIn("/api/chat-hold", html_src)
+        self.assertIn("/api/decision", html_src)
 
     def test_02_fallback_standalone_tab_before_director_init(self) -> None:
         ws_solo = self.base / "solo_app"
@@ -623,6 +641,277 @@ console.log(JSON.stringify({{
         self.assertEqual(out["alphaFresh"], "warn")
         self.assertEqual(out["alphaFreshFiles"], 1)
         self.assertFalse(out["protoOk"])
+
+    def _http_req(self, url: str, method: str = "GET", body: dict | None = None, headers: dict | None = None) -> tuple[int, dict | str, dict]:
+        req_headers = dict(headers or {})
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=5) as resp:
+                raw = resp.read().decode("utf-8")
+                ctype = resp.headers.get("Content-Type", "")
+                parsed = json.loads(raw) if "application/json" in ctype else raw
+                return resp.status, parsed, dict(resp.headers.items())
+        except urllib.error.HTTPError as err:
+            try:
+                raw = err.read().decode("utf-8")
+                ctype = err.headers.get("Content-Type", "")
+                parsed = json.loads(raw) if "application/json" in ctype else raw
+                return err.code, parsed, dict(err.headers.items())
+            finally:
+                err.close()
+
+    def _start_standalone_server(self, pin: str) -> tuple[subprocess.Popen, str]:
+        proc = subprocess.Popen(
+            [
+                "node",
+                str(STANDALONE_SERVER_MJS),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--pin",
+                pin,
+                "--runtime-dir",
+                str(self.runtime_dir),
+                "--appdata-dir",
+                str(self.appdata_dir),
+                "--local-config",
+                str(self.local_cfg_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        url = ""
+        for _ in range(2):
+            line = proc.stdout.readline().strip() if proc.stdout else ""
+            if line.startswith("DIRECTOR_URL="):
+                url = line.split("=", 1)[1].strip()
+        if not url:
+            proc.kill()
+            proc.wait(timeout=3)
+            self.fail("standalone_server.mjs did not emit DIRECTOR_URL")
+        return proc, url
+
+    def test_07_v2_1_children_decisions_queue_hold_and_decision_cli(self) -> None:
+        ws_dir = self.base / "ws_v21"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        reg_path = self.runtime_dir / "registry.json"
+        reg_path.write_text(
+            json.dumps(
+                {
+                    "version": "2.2",
+                    "entities": {
+                        "ent_v21": {
+                            "entity_id": "ent_v21",
+                            "entity_name": "Alpha Unit",
+                            "isolation_tier": "internal_platform",
+                            "director_chat_id": "dir_v21",
+                            "regia_roots": ["regia_v21"],
+                            "gates": {"deploy": {"locked": True}, "spend": {"locked": False}},
+                        }
+                    },
+                    "trees": {
+                        "regia_v21": {
+                            "root_chat_id": "regia_v21",
+                            "active_regia_id": "regia_v21",
+                            "entity_id": "ent_v21",
+                            "project_title": "Core App",
+                            "workspace_path": str(ws_dir),
+                            "status": "ACTIVE",
+                        }
+                    },
+                    "nodes": {
+                        "dir_v21": {"chat_id": "dir_v21", "role": "director", "status": "ACTIVE"},
+                        "regia_v21": {"chat_id": "regia_v21", "root_chat_id": "regia_v21", "role": "regia", "status": "ACTIVE"},
+                        "child_v21": {
+                            "chat_id": "child_v21",
+                            "root_chat_id": "regia_v21",
+                            "parent_chat_id": "regia_v21",
+                            "role": "cantiere",
+                            "title": "UI Stream",
+                            "status": "WAITING_HUMAN",
+                            "needs_human": {"code": "CONFIRM", "reason": "Approve UI layout", "ack": False},
+                        },
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        snap = self._run_loader_cli(["snapshot"])
+        self.assertEqual(snap["version"], "2.1.0")
+        ent = snap["entities"][0]
+        regia = ent["regie"][0]
+        self.assertFalse(regia["paused"])
+        self.assertEqual(len(regia["children"]), 1)
+        self.assertEqual(regia["children"][0]["chat_id"], "child_v21")
+        self.assertTrue(regia["children"][0]["waiting_human"])
+        kinds = [d["kind"] for d in ent["decisions_queue"]]
+        self.assertEqual(kinds, ["waiting_human", "locked_gate"])
+        self.assertEqual(ent["rollups"]["pending_decisions_count"], 2)
+
+        hold_res = self._run_loader_cli(["chat-hold", "--chat", "regia_v21", "--paused", "true", "--reason", "Director pause"])
+        self.assertTrue(hold_res["ok"])
+        self.assertTrue(hold_res["paused"])
+
+        snap_paused = self._run_loader_cli(["snapshot"])
+        self.assertTrue(snap_paused["entities"][0]["regie"][0]["paused"])
+        self.assertTrue(snap_paused["entities"][0]["regie"][0]["children"][0]["paused"])
+        self.assertGreaterEqual(snap_paused["entities"][0]["rollups"]["paused_count"], 2)
+
+        dec_res = self._run_loader_cli(["decision", "--chat", "child_v21", "--decision", "approve", "--note", "Looks good"])
+        self.assertTrue(dec_res["ok"])
+        self.assertEqual(dec_res["status"], "ACTIVE")
+
+    def test_08_v2_1_standalone_server_e2e_pin_csrf_lockout_and_hold(self) -> None:
+        ws_srv = self.base / "ws_srv"
+        ws_srv.mkdir(parents=True, exist_ok=True)
+        reg_path = self.runtime_dir / "registry.json"
+        reg_path.write_text(
+            json.dumps(
+                {
+                    "version": "2.2",
+                    "entities": {
+                        "ent_srv": {
+                            "entity_id": "ent_srv",
+                            "entity_name": "Server Org",
+                            "regia_roots": ["regia_srv"],
+                            "gates": {"deploy": {"locked": True}},
+                        }
+                    },
+                    "trees": {
+                        "regia_srv": {
+                            "root_chat_id": "regia_srv",
+                            "active_regia_id": "regia_srv",
+                            "entity_id": "ent_srv",
+                            "project_title": "Srv App",
+                            "workspace_path": str(ws_srv),
+                            "status": "ACTIVE",
+                        }
+                    },
+                    "nodes": {
+                        "regia_srv": {
+                            "chat_id": "regia_srv",
+                            "root_chat_id": "regia_srv",
+                            "role": "regia",
+                            "status": "ACTIVE",
+                        }
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        # Server 1: health, static routes, 401 unauth, valid PIN, CSRF enforcement, chat-hold persistence
+        proc1, url1 = self._start_standalone_server("654321")
+        try:
+            st_h, body_h, _ = self._http_req(f"{url1}/api/health")
+            self.assertEqual(st_h, 200)
+            self.assertEqual(body_h["mode"], "standalone")
+            self.assertEqual(body_h["version"], "2.1.0")
+
+            st_html, body_html, _ = self._http_req(f"{url1}/")
+            self.assertEqual(st_html, 200)
+            self.assertIn('<script src="/preload.js"></script>', body_html)
+
+            st_pre, body_pre, _ = self._http_req(f"{url1}/preload.js")
+            self.assertEqual(st_pre, 200)
+            self.assertIn("__GOD_MODE_STANDALONE__", body_pre)
+
+            st_unauth, body_unauth, _ = self._http_req(f"{url1}/api/director")
+            self.assertEqual(st_unauth, 401)
+            self.assertTrue(body_unauth["auth_required"])
+
+            st_pin, body_pin, hdr_pin = self._http_req(
+                f"{url1}/api/auth/pin",
+                method="POST",
+                body={"pin": "654321"},
+            )
+            self.assertEqual(st_pin, 200)
+            self.assertTrue(body_pin["ok"])
+            csrf = body_pin["csrfToken"]
+            set_cookie = hdr_pin.get("Set-Cookie", "")
+            self.assertIn("gm_director_sid=", set_cookie)
+            cookie_pair = set_cookie.split(";", 1)[0]
+
+            st_dir, body_dir, _ = self._http_req(
+                f"{url1}/api/director",
+                headers={"Cookie": cookie_pair},
+            )
+            self.assertEqual(st_dir, 200)
+            self.assertEqual(body_dir["entities"][0]["entity_id"], "ent_srv")
+
+            # POST without CSRF -> 403
+            st_nocsrf, _, _ = self._http_req(
+                f"{url1}/api/chat-hold",
+                method="POST",
+                body={"chatId": "regia_srv", "paused": True},
+                headers={"Cookie": cookie_pair},
+            )
+            self.assertEqual(st_nocsrf, 403)
+
+            # POST with CSRF -> 200 and persists director_hold to registry.json
+            st_hold, body_hold, _ = self._http_req(
+                f"{url1}/api/chat-hold",
+                method="POST",
+                body={"chatId": "regia_srv", "paused": True, "reason": "Remote hold"},
+                headers={"Cookie": cookie_pair, "X-Director-Csrf": csrf},
+            )
+            self.assertEqual(st_hold, 200)
+            self.assertTrue(body_hold["paused"])
+            persisted = json.loads(reg_path.read_text(encoding="utf-8"))
+            self.assertTrue(persisted["nodes"]["regia_srv"]["director_hold"]["paused"])
+            self.assertEqual(persisted["nodes"]["regia_srv"]["director_hold"]["reason"], "Remote hold")
+
+            # POST /api/decision approve clears hold
+            st_dec, body_dec, _ = self._http_req(
+                f"{url1}/api/decision",
+                method="POST",
+                body={"chatId": "regia_srv", "decision": "approve", "note": "Resume now"},
+                headers={"Cookie": cookie_pair, "X-Director-Csrf": csrf},
+            )
+            self.assertEqual(st_dec, 200)
+            self.assertFalse(body_dec["paused"])
+        finally:
+            proc1.terminate()
+            proc1.wait(timeout=5)
+            if proc1.stdout:
+                proc1.stdout.close()
+            if proc1.stderr:
+                proc1.stderr.close()
+
+        # Server 2: 5 wrong PIN attempts -> 429 lockout
+        proc2, url2 = self._start_standalone_server("112233")
+        try:
+            for attempt in range(1, 5):
+                st_w, _, _ = self._http_req(
+                    f"{url2}/api/auth/pin",
+                    method="POST",
+                    body={"pin": "000000"},
+                )
+                self.assertEqual(st_w, 401, f"Expected 401 on attempt {attempt}")
+            st_lock, body_lock, _ = self._http_req(
+                f"{url2}/api/auth/pin",
+                method="POST",
+                body={"pin": "000000"},
+            )
+            self.assertEqual(st_lock, 429)
+            self.assertGreater(body_lock["retry_after"], 0)
+        finally:
+            proc2.terminate()
+            proc2.wait(timeout=5)
+            if proc2.stdout:
+                proc2.stdout.close()
+            if proc2.stderr:
+                proc2.stderr.close()
 
 
 if __name__ == "__main__":

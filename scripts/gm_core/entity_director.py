@@ -7,9 +7,11 @@ Approval Gates, and Multi-Folder Repository Customs for Antigravity God Mode PM 
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 import uuid
 
@@ -1374,3 +1376,158 @@ def cmd_refinery_check(args: argparse.Namespace) -> int:
         for st in report["shared_trees"]:
             print(f"- {st['project_title']} ({st['root_chat_id']}): dirty={len(st['dirty_files'])}, overlap={st['overlapping_dirty_files']}")
     return 0
+
+
+def _resolve_hold_target(reg: dict, chat_id: str) -> tuple[str, dict]:
+    """Resolves a node chat_id or tree root_chat_id (via active_regia_id) into (chat_id, node_dict)."""
+    cid = str(chat_id or "").strip()
+    if not cid:
+        raise ValueError("chat_id must be non-empty.")
+    nodes = reg.setdefault("nodes", {})
+    trees = reg.get("trees") or {}
+    if cid in trees and isinstance(trees[cid], dict):
+        active_id = str(trees[cid].get("active_regia_id") or cid).strip()
+        node = nodes.get(cid)
+        if isinstance(node, dict) and node.get("status") not in ("DONE", "ARCHIVED"):
+            return cid, node
+        if active_id in nodes and isinstance(nodes[active_id], dict):
+            return active_id, nodes[active_id]
+        if isinstance(node, dict):
+            return cid, node
+    if cid in nodes and isinstance(nodes[cid], dict):
+        return cid, nodes[cid]
+    raise ValueError(f"Chat '{cid}' not found in registry.json.")
+
+
+def set_chat_hold(reg: dict, chat_id: str, paused: bool, reason: str = "") -> dict[str, Any]:
+    """Sets or clears director_hold pause state on a registered chat (or tree active Regia)."""
+    storage.normalize_registry_schema(reg)
+    resolved_cid, node = _resolve_hold_target(reg, chat_id)
+    ts = storage.now_iso()
+    clean_reason = str(reason or "").strip()
+    node["director_hold"] = {
+        "paused": bool(paused),
+        "reason": clean_reason if paused else "",
+        "updated_at": ts,
+    }
+    node["updated_at"] = ts
+    reg["updated_at"] = ts
+    return {
+        "ok": True,
+        "chat_id": resolved_cid,
+        "paused": bool(paused),
+        "reason": node["director_hold"]["reason"],
+        "updated_at": ts,
+    }
+
+
+def resolve_director_decision(reg: dict, chat_id: str, decision: str, note: str = "") -> dict[str, Any]:
+    """Applies a Company Director SÌ ('approve') or NO ('reject') decision to a chat."""
+    storage.normalize_registry_schema(reg)
+    dec = str(decision or "").strip().lower()
+    if dec not in ("approve", "reject"):
+        raise ValueError("Invalid decision: choose 'approve' or 'reject'.")
+    resolved_cid, node = _resolve_hold_target(reg, chat_id)
+    ts = storage.now_iso()
+    clean_note = str(note or "").strip()
+
+    if dec == "approve":
+        node["director_hold"] = {"paused": False, "reason": "", "updated_at": ts}
+        if node.get("status") == "WAITING_HUMAN":
+            node["status"] = "ACTIVE"
+        if isinstance(node.get("needs_human"), dict):
+            node["needs_human"]["ack"] = True
+            node["needs_human"]["acked_at"] = ts
+            node["needs_human"]["acked_ts"] = time.time()
+    else:
+        hold_reason = clean_note or "Paused by Director (NO)"
+        node["director_hold"] = {"paused": True, "reason": hold_reason, "updated_at": ts}
+
+    node["last_director_decision"] = {
+        "decision": dec,
+        "note": clean_note,
+        "updated_at": ts,
+    }
+    node["updated_at"] = ts
+    reg["updated_at"] = ts
+    return {
+        "ok": True,
+        "chat_id": resolved_cid,
+        "decision": dec,
+        "paused": bool(node["director_hold"]["paused"]),
+        "status": str(node.get("status") or "ACTIVE"),
+        "note": clean_note,
+        "updated_at": ts,
+    }
+
+
+def cmd_director_hold(args: argparse.Namespace) -> int:
+    chat_id = str(args.chat_id or "").strip()
+    paused = bool(getattr(args, "pause", False)) and not bool(getattr(args, "resume", False))
+    reason = str(getattr(args, "reason", "") or "").strip()
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        holder["res"] = set_chat_hold(reg, chat_id, paused=paused, reason=reason)
+        return reg
+
+    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    res = holder["res"]
+    if getattr(args, "json", False):
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        state_lbl = "PAUSED" if res["paused"] else "RESUMED"
+        sfx = f" ({res['reason']})" if res["reason"] else ""
+        print(f"Director Hold [{state_lbl}]: {res['chat_id']}{sfx}")
+    return 0
+
+
+def cmd_director_decide(args: argparse.Namespace) -> int:
+    chat_id = str(args.chat_id or "").strip()
+    decision = str(args.decision or "").strip().lower()
+    note = str(getattr(args, "note", "") or "").strip()
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        holder["res"] = resolve_director_decision(reg, chat_id, decision, note=note)
+        return reg
+
+    storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    res = holder["res"]
+    if getattr(args, "json", False):
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(f"Director Decision [{res['decision']}]: {res['chat_id']} (paused={res['paused']}, status={res['status']})")
+    return 0
+
+
+def _resolve_standalone_server_path() -> Path:
+    repo_candidate = (
+        Path(__file__).resolve().parent.parent.parent
+        / "ui_plugin"
+        / "god-mode-panel"
+        / "sidecars"
+        / "director"
+        / "standalone_server.mjs"
+    )
+    plugin_candidates = [
+        repo_candidate,
+        Path(os.path.expanduser("~/.gemini/antigravity/plugins/god-mode-panel/sidecars/director/standalone_server.mjs")),
+        Path(os.path.expanduser("~/.gemini/config/plugins/god-mode-panel/sidecars/director/standalone_server.mjs")),
+    ]
+    for cand in plugin_candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("standalone_server.mjs not found in repo or installed god-mode-panel plugin.")
+
+
+def cmd_tablet_serve(args: argparse.Namespace) -> int:
+    server_path = _resolve_standalone_server_path()
+    host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1").strip()
+    port = int(getattr(args, "port", 4517) or 4517)
+    pin = str(getattr(args, "pin", "") or "").strip()
+    cmd = ["node", str(server_path), "--host", host, "--port", str(port)]
+    if pin:
+        cmd.extend(["--pin", pin])
+    proc = _subproc_run(cmd)
+    return int(proc.returncode)

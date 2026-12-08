@@ -320,6 +320,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument("--root-id", default=None)
     p_ref.add_argument("--json", action="store_true")
 
+    p_dhold = sub.add_parser("director-hold", help="Pause or resume a chat via Company Director hold")
+    p_dhold.add_argument("--chat-id", required=True)
+    hold_grp = p_dhold.add_mutually_exclusive_group(required=True)
+    hold_grp.add_argument("--pause", action="store_true")
+    hold_grp.add_argument("--resume", action="store_true")
+    p_dhold.add_argument("--reason", default="")
+    p_dhold.add_argument("--json", action="store_true")
+
+    p_ddec = sub.add_parser("director-decide", help="Apply Company Director SI/NO decision (approve/reject) to a chat")
+    p_ddec.add_argument("--chat-id", required=True)
+    p_ddec.add_argument("--decision", required=True, choices=["approve", "reject"])
+    p_ddec.add_argument("--note", default="")
+    p_ddec.add_argument("--json", action="store_true")
+
+    p_tsrv = sub.add_parser("tablet-serve", help="Start standalone Company Director loopback server for Android/tablet")
+    p_tsrv.add_argument("--port", type=int, default=4517)
+    p_tsrv.add_argument("--host", default="127.0.0.1")
+    p_tsrv.add_argument("--pin", default="")
+
     return p
 
 
@@ -372,6 +391,9 @@ def main() -> int:
         "convoy-advance": entity_director.cmd_convoy_advance,
         "convoy-list": entity_director.cmd_convoy_list,
         "refinery-check": entity_director.cmd_refinery_check,
+        "director-hold": entity_director.cmd_director_hold,
+        "director-decide": entity_director.cmd_director_decide,
+        "tablet-serve": entity_director.cmd_tablet_serve,
     }
     handler = dispatch.get(args.cmd)
     if handler is None:

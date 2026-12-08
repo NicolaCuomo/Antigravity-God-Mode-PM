@@ -8,7 +8,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SidecarApp, Response } from 'sidecar_sdk';
-import { buildDirectorSnapshot, toggleEntityGate } from './data_loader.mjs';
+import {
+  applyDirectorDecision,
+  buildDirectorSnapshot,
+  setChatHold,
+  toggleEntityGate,
+} from './data_loader.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -98,6 +103,87 @@ app.api(
     if (!result.ok) {
       return new Response(JSON.stringify(result), {
         status: 404,
+        contentType: 'application/json',
+      });
+    }
+
+    const conversationId =
+      (typeof params.conversationId === 'string' && params.conversationId.trim()) ||
+      app.config?.conversationId ||
+      '';
+    const snapshot = buildDirectorSnapshot({
+      conversationId,
+      language: lang || undefined,
+    });
+    return { ...result, snapshot };
+  },
+  'POST',
+);
+
+app.api(
+  '/api/chat-hold',
+  (data, req) => {
+    const params = extractRequestParams(data, req);
+    const chatId = String(params.chatId || params.chat_id || '').trim();
+    const rawPaused = params.paused;
+    const paused =
+      typeof rawPaused === 'boolean'
+        ? rawPaused
+        : String(rawPaused ?? 'true').trim().toLowerCase() !== 'false';
+    const reason = typeof params.reason === 'string' ? params.reason.trim() : '';
+    const lang = typeof params.lang === 'string' ? params.lang.trim() : '';
+
+    if (!chatId) {
+      return new Response(JSON.stringify({ ok: false, error: 'Missing chatId' }), {
+        status: 400,
+        contentType: 'application/json',
+      });
+    }
+
+    const result = setChatHold({ chatId, paused, reason });
+    if (!result.ok) {
+      return new Response(JSON.stringify(result), {
+        status: 404,
+        contentType: 'application/json',
+      });
+    }
+
+    const conversationId =
+      (typeof params.conversationId === 'string' && params.conversationId.trim()) ||
+      app.config?.conversationId ||
+      '';
+    const snapshot = buildDirectorSnapshot({
+      conversationId,
+      language: lang || undefined,
+    });
+    return { ...result, snapshot };
+  },
+  'POST',
+);
+
+app.api(
+  '/api/decision',
+  (data, req) => {
+    const params = extractRequestParams(data, req);
+    const chatId = String(params.chatId || params.chat_id || '').trim();
+    const entityId = String(params.entityId || params.entity_id || '').trim();
+    const gateKey = String(params.gateKey || params.gate_key || '').trim();
+    const decision = String(params.decision || '').trim().toLowerCase();
+    const note = typeof params.note === 'string' ? params.note.trim() : '';
+    const lang = typeof params.lang === 'string' ? params.lang.trim() : '';
+
+    if (!decision || (!chatId && !(entityId && gateKey))) {
+      return new Response(JSON.stringify({ ok: false, error: 'Missing decision or target identifier' }), {
+        status: 400,
+        contentType: 'application/json',
+      });
+    }
+
+    const result = applyDirectorDecision({ chatId, entityId, gateKey, decision, note });
+    if (!result.ok) {
+      const code = String(result.error || '').includes('Invalid decision') ? 400 : 404;
+      return new Response(JSON.stringify(result), {
+        status: code,
         contentType: 'application/json',
       });
     }

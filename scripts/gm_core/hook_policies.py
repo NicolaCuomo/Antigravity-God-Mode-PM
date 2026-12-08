@@ -590,6 +590,50 @@ def _check_unregistered_protected_repos_fast(raw_path: str, cwd: str = "", artif
     return None
 
 
+def _is_chat_paused_by_director(reg: dict, node: dict, tree_meta: dict) -> bool:
+    if bool((node.get("director_hold") or {}).get("paused")):
+        return True
+    regia_id = str(tree_meta.get("active_regia_id") or node.get("root_chat_id") or "").strip()
+    if regia_id and regia_id != node.get("chat_id"):
+        regia_node = (reg.get("nodes") or {}).get(regia_id) or {}
+        if bool((regia_node.get("director_hold") or {}).get("paused")):
+            return True
+    return False
+
+
+def _is_paused_safe_internal_cmd(cmd: str, cwd: str) -> bool:
+    if not hs._is_safe_internal_script_cmd(cmd, cwd=cwd):
+        return False
+    import shlex
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return False
+    idx = 1
+    while idx < len(tokens) and tokens[idx].startswith("-"):
+        idx += 1
+    if idx >= len(tokens):
+        return False
+    script_name = os.path.basename(tokens[idx]).lower()
+    if script_name == "update_status_bar.py":
+        return True
+    if script_name == "god_mode.py" and idx + 1 < len(tokens):
+        sub = tokens[idx + 1].strip().lower()
+        return sub in (
+            "check",
+            "active-links",
+            "director-status",
+            "config-info",
+            "doctor",
+            "access-status",
+            "env-status",
+            "convoy-list",
+            "refinery-check",
+            "ack",
+        )
+    return False
+
+
 def handle_pre_tool_use(payload: dict) -> dict:
     chat_id = str(payload.get("conversationId") or "").strip()
     reg = _fast_load_registry_if_member(chat_id)
@@ -640,6 +684,16 @@ def handle_pre_tool_use(payload: dict) -> dict:
             if sec_blk:
                 return {"decision": "deny", "reason": f"God Mode secret guard: {sec_reason}"}
         return {"decision": "allow"}
+
+    if _is_chat_paused_by_director(reg, node, tree_meta):
+        hold_reason = "God Mode Director Hold: chat is paused by Company Director. Wait for Resume/Approve."
+        if tname in ("write_file", "edit_file"):
+            return {"decision": "deny", "reason": hold_reason}
+        if tname == "run_command":
+            cmd = str(args.get("CommandLine") or "").strip()
+            cmd_cwd = str(payload.get("cwd") or "").strip() or ws_path
+            if not (hs._is_strictly_readonly_for_prod(cmd) or _is_paused_safe_internal_cmd(cmd, cmd_cwd)):
+                return {"decision": "deny", "reason": hold_reason}
 
     if tname in ("write_file", "edit_file"):
         raw_path = str(args.get("Path") or args.get("path") or args.get("file_path") or "").strip()
