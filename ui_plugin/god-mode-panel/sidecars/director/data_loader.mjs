@@ -25,16 +25,20 @@ import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'no
 
 const PRACTICAL_TOKEN_THRESHOLD = 400000;
 const TRANSCRIPT_TAIL_BYTES = 65536;
-const DEFAULT_CUSTOMS_CACHE_TTL_MS = 3000;
+const DEFAULT_CUSTOMS_CACHE_TTL_MS = 30000;
 const ACTIVE_TREE_STATUSES = new Set(['ACTIVE', 'WAITING_HUMAN', 'BLOCKED']);
 const ACTIVE_NODE_STATUSES = new Set(['ACTIVE', 'WAITING_HUMAN', 'BLOCKED']);
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DEFAULT_GATE_ORDER = ['deploy', 'spend', 'client_comm'];
 
 const _gitProbeCache = new Map();
+const _gitIdentityCache = new Map();
+const _gitStatusCache = new Map();
 
 export function clearCustomsCache() {
   _gitProbeCache.clear();
+  _gitIdentityCache.clear();
+  _gitStatusCache.clear();
 }
 
 function expandHome(rawPath, home = homedir()) {
@@ -286,29 +290,36 @@ export function computeTranscriptMemoryPct(chatId, options = {}) {
   };
 }
 
-function probeFolderGit(dirPath, { homeDir, cacheTtlMs = DEFAULT_CUSTOMS_CACHE_TTL_MS, bypassCache = false } = {}) {
+function probeFolderIdentity(
+  dirPath,
+  { homeDir, cacheTtlMs = DEFAULT_CUSTOMS_CACHE_TTL_MS, bypassCache = false, requestProbeCache } = {},
+) {
   const expanded = expandHome(dirPath, homeDir);
   if (!expanded) return null;
   const absPath = isAbsolute(expanded) ? expanded : resolve(expanded);
   const realDir = safeRealpath(absPath);
-  const exists = existsSync(realDir);
-  const now = Date.now();
 
+  if (requestProbeCache && requestProbeCache.has(realDir)) {
+    return requestProbeCache.get(realDir);
+  }
+
+  const now = Date.now();
   if (!bypassCache && cacheTtlMs > 0) {
-    const cached = _gitProbeCache.get(realDir);
+    const cached = _gitIdentityCache.get(realDir);
     if (cached && now < cached.expiresAt) {
+      if (requestProbeCache) requestProbeCache.set(realDir, cached.value);
       return cached.value;
     }
   }
 
+  const exists = existsSync(realDir);
   let gitCommonDir = null;
-  let modifiedFiles = 0;
 
   if (exists) {
     try {
       const commonOut = execFileSync('git', ['-C', realDir, 'rev-parse', '--git-common-dir'], {
         encoding: 'utf-8',
-        timeout: 1000,
+        timeout: 450,
         stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
       if (commonOut) {
@@ -317,21 +328,6 @@ function probeFolderGit(dirPath, { homeDir, cacheTtlMs = DEFAULT_CUSTOMS_CACHE_T
     } catch {
       gitCommonDir = null;
     }
-
-    if (gitCommonDir) {
-      try {
-        const statusOut = execFileSync('git', ['-C', realDir, 'status', '--porcelain'], {
-          encoding: 'utf-8',
-          timeout: 1000,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        modifiedFiles = statusOut
-          .split(/\r?\n/)
-          .filter((ln) => ln.trim().length > 0).length;
-      } catch {
-        modifiedFiles = 0;
-      }
-    }
   }
 
   const value = {
@@ -339,17 +335,66 @@ function probeFolderGit(dirPath, { homeDir, cacheTtlMs = DEFAULT_CUSTOMS_CACHE_T
     folderBasename: basename(realDir) || 'workspace',
     exists,
     gitCommonDir,
-    modifiedFiles,
   };
 
   if (cacheTtlMs > 0) {
-    _gitProbeCache.set(realDir, {
+    _gitIdentityCache.set(realDir, {
       expiresAt: now + cacheTtlMs,
       value,
     });
   }
+  if (requestProbeCache) {
+    requestProbeCache.set(realDir, value);
+  }
 
   return value;
+}
+
+function probeFolderModifiedCount(
+  probe,
+  { cacheTtlMs = DEFAULT_CUSTOMS_CACHE_TTL_MS, bypassCache = false, requestStatusCache } = {},
+) {
+  if (!probe || !probe.exists || !probe.gitCommonDir) return 0;
+  const statusKey = probe.gitCommonDir || probe.realDir;
+
+  if (requestStatusCache && requestStatusCache.has(statusKey)) {
+    return requestStatusCache.get(statusKey);
+  }
+
+  const now = Date.now();
+  if (!bypassCache && cacheTtlMs > 0) {
+    const cached = _gitStatusCache.get(statusKey);
+    if (cached && now < cached.expiresAt) {
+      if (requestStatusCache) requestStatusCache.set(statusKey, cached.value);
+      return cached.value;
+    }
+  }
+
+  let modifiedFiles = 0;
+  try {
+    const statusOut = execFileSync('git', ['-C', probe.realDir, 'status', '--porcelain'], {
+      encoding: 'utf-8',
+      timeout: 800,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    modifiedFiles = statusOut
+      .split(/\r?\n/)
+      .filter((ln) => ln.trim().length > 0).length;
+  } catch {
+    modifiedFiles = 0;
+  }
+
+  if (cacheTtlMs > 0) {
+    _gitStatusCache.set(statusKey, {
+      expiresAt: now + cacheTtlMs,
+      value: modifiedFiles,
+    });
+  }
+  if (requestStatusCache) {
+    requestStatusCache.set(statusKey, modifiedFiles);
+  }
+
+  return modifiedFiles;
 }
 
 function collectTreeCandidateDirs(tree) {
@@ -392,6 +437,8 @@ export function computeCustomsStatus({
   homeDir = homedir(),
   cacheTtlMs = DEFAULT_CUSTOMS_CACHE_TTL_MS,
   bypassCache = false,
+  requestProbeCache = new Map(),
+  requestStatusCache = new Map(),
 } = {}) {
   const activeEntityTrees = entityTrees.filter((t) => isTreeActive(t));
   const myProbes = [];
@@ -401,7 +448,12 @@ export function computeCustomsStatus({
     const rid = String(tree.root_chat_id || '').trim();
     if (rid) myRootIds.add(rid);
     for (const dir of collectTreeCandidateDirs(tree)) {
-      const probe = probeFolderGit(dir, { homeDir, cacheTtlMs, bypassCache });
+      const probe = probeFolderIdentity(dir, {
+        homeDir,
+        cacheTtlMs,
+        bypassCache,
+        requestProbeCache,
+      });
       if (probe) myProbes.push({ tree, probe });
     }
   }
@@ -415,14 +467,24 @@ export function computeCustomsStatus({
     if (!otherRootId || myRootIds.has(otherRootId)) continue;
 
     for (const otherDir of collectTreeCandidateDirs(otherTree)) {
-      const otherProbe = probeFolderGit(otherDir, { homeDir, cacheTtlMs, bypassCache });
+      const otherProbe = probeFolderIdentity(otherDir, {
+        homeDir,
+        cacheTtlMs,
+        bypassCache,
+        requestProbeCache,
+      });
       if (!otherProbe) continue;
 
       const sharedWithMe = myProbes.some(({ probe }) => foldersOverlap(probe, otherProbe));
       if (!sharedWithMe) continue;
 
       sharedRepoCount += 1;
-      if (otherProbe.modifiedFiles > 0) {
+      const modifiedFiles = probeFolderModifiedCount(otherProbe, {
+        cacheTtlMs,
+        bypassCache,
+        requestStatusCache,
+      });
+      if (modifiedFiles > 0) {
         const repoKey = otherProbe.gitCommonDir || otherProbe.realDir;
         const dedupKey = `${otherRootId}::${repoKey}`;
         if (!conflictsMap.has(dedupKey)) {
@@ -431,7 +493,7 @@ export function computeCustomsStatus({
             other_entity_id: String(otherTree.entity_id || ''),
             project_title: String(otherTree.project_title || otherProbe.folderBasename || 'Project'),
             folder_basename: otherProbe.folderBasename,
-            modified_files: otherProbe.modifiedFiles,
+            modified_files: modifiedFiles,
             _repo_key: repoKey,
           });
         }
@@ -965,6 +1027,8 @@ function buildSingleEntityView({
     homeDir: options.homeDir || homedir(),
     cacheTtlMs: options.cacheTtlMs ?? DEFAULT_CUSTOMS_CACHE_TTL_MS,
     bypassCache: Boolean(options.bypassCache),
+    requestProbeCache: options.requestProbeCache,
+    requestStatusCache: options.requestStatusCache,
   });
 
   const activeChildrenTotal = regie.reduce((acc, r) => acc + r.active_children_count, 0);
@@ -1112,7 +1176,16 @@ export function buildDirectorSnapshot(options = {}) {
   const runtimeDir = resolveRuntimeDir(options);
   const appDataDir = resolveAppDataDir(options);
   const registryPath = join(runtimeDir, 'registry.json');
-  const enrichedOpts = { ...options, language, runtimeDir, appDataDir };
+  const requestProbeCache = new Map();
+  const requestStatusCache = new Map();
+  const enrichedOpts = {
+    ...options,
+    language,
+    runtimeDir,
+    appDataDir,
+    requestProbeCache,
+    requestStatusCache,
+  };
 
   const reg = readJsonObjectSafe(registryPath) || {};
   const entitiesMap = normalizeDictOrList(reg.entities, 'entity_id');

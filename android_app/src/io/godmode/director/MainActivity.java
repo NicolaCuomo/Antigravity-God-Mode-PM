@@ -47,8 +47,8 @@ import org.json.JSONObject;
 
 public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
     private static final String BASE_URL = "http://127.0.0.1:4517";
-    private static final int CONNECT_TIMEOUT_MS = 3000;
-    private static final int READ_TIMEOUT_MS = 5000;
+    private static final int CONNECT_TIMEOUT_MS = 5000;
+    private static final int READ_TIMEOUT_MS = 12000;
     private static final long POLL_INTERVAL_MS = 4000L;
     private static final long RECONNECT_INTERVAL_MS = 3000L;
 
@@ -94,6 +94,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private boolean voiceInitialized = false;
     private boolean actionInFlight = false;
     private String errorMessage = "";
+    private String lastConnectError = "";
     private String lastRenderSignature = "";
     private boolean isResumed = false;
 
@@ -539,16 +540,37 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return "";
     }
 
+    private String formatConnectError(IOException e) {
+        if (e == null) {
+            return "";
+        }
+        String cls = e.getClass().getSimpleName();
+        String msg = e.getMessage();
+        if (msg == null) {
+            return cls;
+        }
+        String clean = msg.replaceAll("[\\r\\n\\t]+", " ").trim();
+        clean = clean.replaceAll("https?://[^\\s]+", "localhost");
+        clean = clean.replaceAll("/(?:Users|home)/[^\\s]+", "<path>");
+        String combined = clean.isEmpty() ? cls : (cls + ": " + clean);
+        if (combined.length() > 110) {
+            combined = combined.substring(0, 107) + "...";
+        }
+        return combined;
+    }
+
     private void fetchDirectorSnapshot(final boolean speakError) {
         networkExecutor.execute(() -> {
             final HttpResult res = executeHttp("GET", "/api/director?lang=it", null);
             mainHandler.post(() -> {
                 if (res.error != null) {
+                    lastConnectError = formatConnectError(res.error);
                     currentViewMode = VIEW_RECONNECT;
                     renderCurrentState(true);
                     scheduleReconnect();
                     return;
                 }
+                lastConnectError = "";
                 if (res.status == 401) {
                     sessionCookie = "";
                     csrfToken = "";
@@ -605,11 +627,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             mainHandler.post(() -> {
                 authSubmitting = false;
                 if (res.error != null) {
+                    lastConnectError = formatConnectError(res.error);
                     currentViewMode = VIEW_RECONNECT;
                     renderCurrentState(true);
                     scheduleReconnect();
                     return;
                 }
+                lastConnectError = "";
                 if (fromAutoPair) {
                     pendingPin = "";
                 }
@@ -773,11 +797,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             String feedbackText,
             String gateVoiceKey) {
         if (res.error != null) {
+            lastConnectError = formatConnectError(res.error);
             currentViewMode = VIEW_RECONNECT;
             renderCurrentState(true);
             scheduleReconnect();
             return;
         }
+        lastConnectError = "";
         if (res.status == 401) {
             sessionCookie = "";
             csrfToken = "";
@@ -2174,7 +2200,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         desc.setTextColor(colorTextSoft());
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         desc.setGravity(Gravity.CENTER);
-        card.addView(desc, blockParams(8, 16));
+        card.addView(desc, blockParams(8, lastConnectError.isEmpty() ? 16 : 8));
+
+        if (!lastConnectError.isEmpty()) {
+            TextView diagTv = new TextView(this);
+            diagTv.setText(lastConnectError);
+            diagTv.setTextColor(colorMuted());
+            diagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            diagTv.setGravity(Gravity.CENTER);
+            card.addView(diagTv, blockParams(0, 14));
+        }
 
         Button retryBtn = new Button(this);
         retryBtn.setText("Riprova ora");

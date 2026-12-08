@@ -113,6 +113,7 @@ export function startStandaloneServer(options = {}) {
     appDataDir: options.appDataDir,
     localConfigPath: options.localConfigPath,
     language: options.language,
+    cacheTtlMs: options.cacheTtlMs !== undefined ? options.cacheTtlMs : 30000,
   };
 
   const sessions = new Map();
@@ -144,82 +145,58 @@ export function startStandaloneServer(options = {}) {
   }
 
   const server = createServer(async (req, res) => {
-    const reqUrl = new URL(req.url || '/', `http://${host}`);
-    const pathname = reqUrl.pathname;
-    const method = (req.method || 'GET').toUpperCase();
+    try {
+      const reqUrl = new URL(req.url || '/', `http://${host}`);
+      const pathname = reqUrl.pathname;
+      const method = (req.method || 'GET').toUpperCase();
 
-    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
-      const body = JSON.stringify({ ok: true, mode: 'standalone', version: '2.1.0' });
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': String(Buffer.byteLength(body)),
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      res.end(method === 'HEAD' ? undefined : body);
-      return;
-    }
-
-    if ((method === 'GET' || method === 'HEAD') && (pathname === '/' || pathname === '/index.html')) {
-      const html = readFileSync(join(__dirname, 'index.html'), 'utf-8');
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Length': String(Buffer.byteLength(html)),
-        'X-Frame-Options': 'DENY',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-      });
-      res.end(method === 'HEAD' ? undefined : html);
-      return;
-    }
-
-    if (method === 'GET' && pathname === '/preload.js') {
-      res.writeHead(200, {
-        'Content-Type': 'application/javascript; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-      });
-      res.end('window.__GOD_MODE_STANDALONE__ = true;\n');
-      return;
-    }
-
-    if (method === 'GET' && pathname === '/api/auth/status') {
-      const sess = getValidSession(req);
-      if (!sess) {
-        return sendJson(res, 200, { authenticated: false });
-      }
-      return sendJson(res, 200, { authenticated: true, csrfToken: sess.csrfToken });
-    }
-
-    if (method === 'POST' && pathname === '/api/auth/pin') {
-      const now = Date.now();
-      if (lockoutUntil > now) {
-        const retryAfter = Math.max(1, Math.ceil((lockoutUntil - now) / 1000));
-        return sendJson(
-          res,
-          429,
-          { ok: false, error: 'Too many failed PIN attempts', retry_after: retryAfter },
-          { 'Retry-After': String(retryAfter) },
-        );
-      }
-      if (lockoutUntil > 0 && lockoutUntil <= now) {
-        lockoutUntil = 0;
-        failedAttempts = 0;
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
+        const body = JSON.stringify({ ok: true, mode: 'standalone', version: '2.1.0' });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(body)),
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(method === 'HEAD' ? undefined : body);
+        return;
       }
 
-      let body;
-      try {
-        body = await readJsonBody(req);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/' || pathname === '/index.html')) {
+        const html = readFileSync(join(__dirname, 'index.html'), 'utf-8');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(Buffer.byteLength(html)),
+          'X-Frame-Options': 'DENY',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        res.end(method === 'HEAD' ? undefined : html);
+        return;
       }
 
-      const candidate = String(body.pin || '').trim();
-      if (!candidate || !constantTimeStringEqual(candidate, pin)) {
-        failedAttempts += 1;
-        if (failedAttempts >= MAX_PIN_ATTEMPTS) {
-          lockoutUntil = Date.now() + LOCKOUT_MS;
-          const retryAfter = Math.ceil(LOCKOUT_MS / 1000);
+      if (method === 'GET' && pathname === '/preload.js') {
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        res.end('window.__GOD_MODE_STANDALONE__ = true;\n');
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/status') {
+        const sess = getValidSession(req);
+        if (!sess) {
+          return sendJson(res, 200, { authenticated: false });
+        }
+        return sendJson(res, 200, { authenticated: true, csrfToken: sess.csrfToken });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/pin') {
+        const now = Date.now();
+        if (lockoutUntil > now) {
+          const retryAfter = Math.max(1, Math.ceil((lockoutUntil - now) / 1000));
           return sendJson(
             res,
             429,
@@ -227,146 +204,178 @@ export function startStandaloneServer(options = {}) {
             { 'Retry-After': String(retryAfter) },
           );
         }
-        return sendJson(res, 401, {
-          ok: false,
-          error: 'Invalid PIN',
-          attempts_remaining: Math.max(0, MAX_PIN_ATTEMPTS - failedAttempts),
+        if (lockoutUntil > 0 && lockoutUntil <= now) {
+          lockoutUntil = 0;
+          failedAttempts = 0;
+        }
+
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+
+        const candidate = String(body.pin || '').trim();
+        if (!candidate || !constantTimeStringEqual(candidate, pin)) {
+          failedAttempts += 1;
+          if (failedAttempts >= MAX_PIN_ATTEMPTS) {
+            lockoutUntil = Date.now() + LOCKOUT_MS;
+            const retryAfter = Math.ceil(LOCKOUT_MS / 1000);
+            return sendJson(
+              res,
+              429,
+              { ok: false, error: 'Too many failed PIN attempts', retry_after: retryAfter },
+              { 'Retry-After': String(retryAfter) },
+            );
+          }
+          return sendJson(res, 401, {
+            ok: false,
+            error: 'Invalid PIN',
+            attempts_remaining: Math.max(0, MAX_PIN_ATTEMPTS - failedAttempts),
+          });
+        }
+
+        failedAttempts = 0;
+        lockoutUntil = 0;
+        const sid = randomBytes(24).toString('hex');
+        const csrfToken = randomBytes(24).toString('hex');
+        sessions.set(sid, {
+          csrfToken,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + SESSION_TTL_MS,
         });
+        return sendJson(
+          res,
+          200,
+          { ok: true, csrfToken },
+          {
+            'Set-Cookie': `${SESSION_COOKIE_NAME}=${encodeURIComponent(sid)}; HttpOnly; SameSite=Strict; Path=/`,
+          },
+        );
       }
 
-      failedAttempts = 0;
-      lockoutUntil = 0;
-      const sid = randomBytes(24).toString('hex');
-      const csrfToken = randomBytes(24).toString('hex');
-      sessions.set(sid, {
-        csrfToken,
-        createdAt: Date.now(),
-        expiresAt: Date.now() + SESSION_TTL_MS,
-      });
-      return sendJson(
-        res,
-        200,
-        { ok: true, csrfToken },
-        {
-          'Set-Cookie': `${SESSION_COOKIE_NAME}=${encodeURIComponent(sid)}; HttpOnly; SameSite=Strict; Path=/`,
-        },
-      );
-    }
+      const isProtectedApi =
+        pathname === '/api/director' ||
+        pathname === '/api/gate' ||
+        pathname === '/api/chat-hold' ||
+        pathname === '/api/decision';
 
-    const isProtectedApi =
-      pathname === '/api/director' ||
-      pathname === '/api/gate' ||
-      pathname === '/api/chat-hold' ||
-      pathname === '/api/decision';
-
-    if (!isProtectedApi) {
-      return sendJson(res, 404, { ok: false, error: 'Not found' });
-    }
-
-    const sess = getValidSession(req);
-    if (!sess) {
-      return sendJson(res, 401, { ok: false, auth_required: true });
-    }
-
-    if (method === 'GET' && pathname === '/api/director') {
-      const convId = String(reqUrl.searchParams.get('conversationId') || '').trim();
-      const lang = String(reqUrl.searchParams.get('lang') || '').trim();
-      const snap = buildDirectorSnapshot({
-        ...loaderOpts,
-        conversationId: convId,
-        language: lang || loaderOpts.language,
-      });
-      return sendJson(res, 200, snap);
-    }
-
-    if (method === 'POST') {
-      const csrfHeader = String(req.headers['x-director-csrf'] || '').trim();
-      if (!csrfHeader || !constantTimeStringEqual(csrfHeader, sess.csrfToken)) {
-        return sendJson(res, 403, { ok: false, error: 'Invalid CSRF token' });
+      if (!isProtectedApi) {
+        return sendJson(res, 404, { ok: false, error: 'Not found' });
       }
 
-      let body;
-      try {
-        body = await readJsonBody(req);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
+      const sess = getValidSession(req);
+      if (!sess) {
+        return sendJson(res, 401, { ok: false, auth_required: true });
       }
-      const params = mergeParams(reqUrl, body);
-      const conversationId = String(params.conversationId || '').trim();
-      const lang = String(params.lang || '').trim();
 
-      if (pathname === '/api/gate') {
-        const entityId = String(params.entityId || '').trim();
-        const gateKey = String(params.gateKey || '').trim();
-        if (!entityId || !gateKey) {
-          return sendJson(res, 400, { ok: false, error: 'Missing entityId or gateKey' });
-        }
-        const result = toggleEntityGate({ ...loaderOpts, entityId, gateKey });
-        if (!result.ok) {
-          return sendJson(res, 404, result);
-        }
-        const snapshot = buildDirectorSnapshot({
+      if (method === 'GET' && pathname === '/api/director') {
+        const convId = String(reqUrl.searchParams.get('conversationId') || '').trim();
+        const lang = String(reqUrl.searchParams.get('lang') || '').trim();
+        const snap = buildDirectorSnapshot({
           ...loaderOpts,
-          conversationId,
+          conversationId: convId,
           language: lang || loaderOpts.language,
         });
-        return sendJson(res, 200, { ...result, snapshot });
+        return sendJson(res, 200, snap);
       }
 
-      if (pathname === '/api/chat-hold') {
-        const chatId = String(params.chatId || params.chat_id || '').trim();
-        if (!chatId) {
-          return sendJson(res, 400, { ok: false, error: 'Missing chatId' });
+      if (method === 'POST') {
+        const csrfHeader = String(req.headers['x-director-csrf'] || '').trim();
+        if (!csrfHeader || !constantTimeStringEqual(csrfHeader, sess.csrfToken)) {
+          return sendJson(res, 403, { ok: false, error: 'Invalid CSRF token' });
         }
-        const rawPaused = params.paused;
-        const paused =
-          typeof rawPaused === 'boolean'
-            ? rawPaused
-            : String(rawPaused ?? 'true').trim().toLowerCase() !== 'false';
-        const reason = typeof params.reason === 'string' ? params.reason.trim() : '';
-        const result = setChatHold({ ...loaderOpts, chatId, paused, reason });
-        if (!result.ok) {
-          return sendJson(res, 404, result);
+
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
         }
-        const snapshot = buildDirectorSnapshot({
-          ...loaderOpts,
-          conversationId,
-          language: lang || loaderOpts.language,
-        });
-        return sendJson(res, 200, { ...result, snapshot });
+        const params = mergeParams(reqUrl, body);
+        const conversationId = String(params.conversationId || '').trim();
+        const lang = String(params.lang || '').trim();
+
+        if (pathname === '/api/gate') {
+          const entityId = String(params.entityId || '').trim();
+          const gateKey = String(params.gateKey || '').trim();
+          if (!entityId || !gateKey) {
+            return sendJson(res, 400, { ok: false, error: 'Missing entityId or gateKey' });
+          }
+          const result = toggleEntityGate({ ...loaderOpts, entityId, gateKey });
+          if (!result.ok) {
+            return sendJson(res, 404, result);
+          }
+          const snapshot = buildDirectorSnapshot({
+            ...loaderOpts,
+            conversationId,
+            language: lang || loaderOpts.language,
+          });
+          return sendJson(res, 200, { ...result, snapshot });
+        }
+
+        if (pathname === '/api/chat-hold') {
+          const chatId = String(params.chatId || params.chat_id || '').trim();
+          if (!chatId) {
+            return sendJson(res, 400, { ok: false, error: 'Missing chatId' });
+          }
+          const rawPaused = params.paused;
+          const paused =
+            typeof rawPaused === 'boolean'
+              ? rawPaused
+              : String(rawPaused ?? 'true').trim().toLowerCase() !== 'false';
+          const reason = typeof params.reason === 'string' ? params.reason.trim() : '';
+          const result = setChatHold({ ...loaderOpts, chatId, paused, reason });
+          if (!result.ok) {
+            return sendJson(res, 404, result);
+          }
+          const snapshot = buildDirectorSnapshot({
+            ...loaderOpts,
+            conversationId,
+            language: lang || loaderOpts.language,
+          });
+          return sendJson(res, 200, { ...result, snapshot });
+        }
+
+        if (pathname === '/api/decision') {
+          const chatId = String(params.chatId || params.chat_id || '').trim();
+          const entityId = String(params.entityId || params.entity_id || '').trim();
+          const gateKey = String(params.gateKey || params.gate_key || '').trim();
+          const decision = String(params.decision || '').trim().toLowerCase();
+          const note = typeof params.note === 'string' ? params.note.trim() : '';
+          if (!decision || (!chatId && !(entityId && gateKey))) {
+            return sendJson(res, 400, { ok: false, error: 'Missing decision or target identifier' });
+          }
+          const result = applyDirectorDecision({
+            ...loaderOpts,
+            chatId,
+            entityId,
+            gateKey,
+            decision,
+            note,
+          });
+          if (!result.ok) {
+            const code = String(result.error || '').includes('Invalid decision') ? 400 : 404;
+            return sendJson(res, code, result);
+          }
+          const snapshot = buildDirectorSnapshot({
+            ...loaderOpts,
+            conversationId,
+            language: lang || loaderOpts.language,
+          });
+          return sendJson(res, 200, { ...result, snapshot });
+        }
       }
 
-      if (pathname === '/api/decision') {
-        const chatId = String(params.chatId || params.chat_id || '').trim();
-        const entityId = String(params.entityId || params.entity_id || '').trim();
-        const gateKey = String(params.gateKey || params.gate_key || '').trim();
-        const decision = String(params.decision || '').trim().toLowerCase();
-        const note = typeof params.note === 'string' ? params.note.trim() : '';
-        if (!decision || (!chatId && !(entityId && gateKey))) {
-          return sendJson(res, 400, { ok: false, error: 'Missing decision or target identifier' });
-        }
-        const result = applyDirectorDecision({
-          ...loaderOpts,
-          chatId,
-          entityId,
-          gateKey,
-          decision,
-          note,
-        });
-        if (!result.ok) {
-          const code = String(result.error || '').includes('Invalid decision') ? 400 : 404;
-          return sendJson(res, code, result);
-        }
-        const snapshot = buildDirectorSnapshot({
-          ...loaderOpts,
-          conversationId,
-          language: lang || loaderOpts.language,
-        });
-        return sendJson(res, 200, { ...result, snapshot });
+      return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
+    } catch {
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, error: 'Internal server error' });
+      } else if (!res.writableEnded) {
+        res.end();
       }
     }
-
-    return sendJson(res, 405, { ok: false, error: 'Method not allowed' });
   });
 
   return new Promise((resolveStart, rejectStart) => {
