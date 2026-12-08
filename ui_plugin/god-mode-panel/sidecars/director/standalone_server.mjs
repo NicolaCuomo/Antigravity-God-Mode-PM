@@ -148,19 +148,28 @@ export function startStandaloneServer(options = {}) {
     const pathname = reqUrl.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
-    if (method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, mode: 'standalone', version: '2.1.0' });
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
+      const body = JSON.stringify({ ok: true, mode: 'standalone', version: '2.1.0' });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(body)),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(method === 'HEAD' ? undefined : body);
+      return;
     }
 
-    if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+    if ((method === 'GET' || method === 'HEAD') && (pathname === '/' || pathname === '/index.html')) {
       const html = readFileSync(join(__dirname, 'index.html'), 'utf-8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(html)),
         'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
       });
-      res.end(html);
+      res.end(method === 'HEAD' ? undefined : html);
       return;
     }
 

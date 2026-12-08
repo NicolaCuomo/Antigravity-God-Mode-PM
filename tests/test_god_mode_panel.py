@@ -201,6 +201,14 @@ class GodModePanelTestSuite(unittest.TestCase):
         self.assertIn("/api/chat-hold", html_src)
         self.assertIn("/api/decision", html_src)
 
+        main_activity_java = REPO_ROOT / "android_app" / "src" / "io" / "godmode" / "director" / "MainActivity.java"
+        java_src = main_activity_java.read_text(encoding="utf-8")
+        self.assertNotIn("WebView", java_src)
+        self.assertNotIn("android.webkit", java_src)
+        self.assertIn("HttpURLConnection", java_src)
+        self.assertIn("http://127.0.0.1:4517", java_src)
+        self.assertIn("X-Director-Csrf", java_src)
+
     def test_02_fallback_standalone_tab_before_director_init(self) -> None:
         ws_solo = self.base / "solo_app"
         ws_solo.mkdir(parents=True, exist_ok=True)
@@ -817,6 +825,20 @@ console.log(JSON.stringify({{
             self.assertEqual(st_h, 200)
             self.assertEqual(body_h["mode"], "standalone")
             self.assertEqual(body_h["version"], "2.1.0")
+
+            # HEAD /api/health, HEAD /, HEAD /index.html -> 200 with empty body
+            for head_path, expected_ctype in (
+                ("/api/health", "application/json"),
+                ("/", "text/html"),
+                ("/index.html", "text/html"),
+            ):
+                req_head = urllib.request.Request(f"{url1}{head_path}", method="HEAD")
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req_head, timeout=5) as head_resp:
+                    self.assertEqual(head_resp.status, 200)
+                    self.assertIn(expected_ctype, head_resp.headers.get("Content-Type", ""))
+                    self.assertGreater(int(head_resp.headers.get("Content-Length", "0")), 0)
+                    self.assertEqual(head_resp.read(), b"")
 
             st_html, body_html, _ = self._http_req(f"{url1}/")
             self.assertEqual(st_html, 200)
