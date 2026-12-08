@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -57,9 +58,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final String THEME_DARK = "dark";
     private static final String THEME_LIGHT = "light";
 
-    private static final int ORIENTATION_AUTO = 0;
+    private static final int ORIENTATION_LANDSCAPE = 0;
     private static final int ORIENTATION_PORTRAIT = 1;
-    private static final int ORIENTATION_LANDSCAPE = 2;
+    private static final int ORIENTATION_AUTO = 2;
 
     private static final int VIEW_DASHBOARD = 0;
     private static final int VIEW_PIN = 1;
@@ -81,7 +82,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
     private String theme = THEME_DARK;
     private boolean audioOn = true;
-    private int orientationMode = ORIENTATION_AUTO;
+    private int orientationMode = ORIENTATION_LANDSCAPE;
     private int currentViewMode = VIEW_DASHBOARD;
 
     private JSONObject snapshotJson = null;
@@ -101,8 +102,14 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private FrameLayout rootLayout;
     private LinearLayout dashboardContainer;
     private LinearLayout topBarContainer;
+    private FrameLayout dashboardBodyContainer;
     private ScrollView dashboardScroll;
     private LinearLayout dashboardContent;
+    private LinearLayout landscapeColumnsRow;
+    private ScrollView leftPaneScroll;
+    private LinearLayout leftPaneContent;
+    private ScrollView rightPaneScroll;
+    private LinearLayout rightPaneContent;
     private ScrollView pinScroll;
     private ScrollView reconnectScroll;
 
@@ -188,6 +195,12 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        renderCurrentState(true);
+    }
+
+    @Override
     public void onInit(int status) {
         ttsReady = (status == TextToSpeech.SUCCESS);
         if (ttsReady && tts != null) {
@@ -209,10 +222,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         topBarContainer = new LinearLayout(this);
         topBarContainer.setOrientation(LinearLayout.VERTICAL);
-        topBarContainer.setPadding(dp(14), dp(10), dp(14), dp(10));
+        topBarContainer.setPadding(dp(14), dp(10), dp(14), dp(0));
         dashboardContainer.addView(topBarContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dashboardBodyContainer = new FrameLayout(this);
+        dashboardContainer.addView(dashboardBodyContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f));
 
         dashboardScroll = new ScrollView(this);
         dashboardScroll.setFillViewport(true);
@@ -222,10 +241,46 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         dashboardScroll.addView(dashboardContent, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        dashboardContainer.addView(dashboardScroll, new LinearLayout.LayoutParams(
+        dashboardBodyContainer.addView(dashboardScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        landscapeColumnsRow = new LinearLayout(this);
+        landscapeColumnsRow.setOrientation(LinearLayout.HORIZONTAL);
+        landscapeColumnsRow.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        leftPaneScroll = new ScrollView(this);
+        leftPaneScroll.setFillViewport(true);
+        leftPaneContent = new LinearLayout(this);
+        leftPaneContent.setOrientation(LinearLayout.VERTICAL);
+        leftPaneContent.setPadding(0, 0, 0, dp(12));
+        leftPaneScroll.addView(leftPaneContent, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
                 0,
-                1f));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0.44f);
+        leftLp.rightMargin = dp(10);
+        landscapeColumnsRow.addView(leftPaneScroll, leftLp);
+
+        rightPaneScroll = new ScrollView(this);
+        rightPaneScroll.setFillViewport(true);
+        rightPaneContent = new LinearLayout(this);
+        rightPaneContent.setOrientation(LinearLayout.VERTICAL);
+        rightPaneContent.setPadding(0, 0, 0, dp(12));
+        rightPaneScroll.addView(rightPaneContent, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0.56f);
+        landscapeColumnsRow.addView(rightPaneScroll, rightLp);
+
+        dashboardBodyContainer.addView(landscapeColumnsRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
 
         pinScroll = new ScrollView(this);
         pinScroll.setFillViewport(true);
@@ -425,13 +480,17 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return "Ruota: Auto";
     }
 
+    private boolean isLandscapeOrientation() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
     private void cycleOrientation() {
         orientationMode = (orientationMode + 1) % 3;
         int requested;
-        if (orientationMode == ORIENTATION_PORTRAIT) {
+        if (orientationMode == ORIENTATION_LANDSCAPE) {
+            requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if (orientationMode == ORIENTATION_PORTRAIT) {
             requested = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
-        } else if (orientationMode == ORIENTATION_LANDSCAPE) {
-            requested = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
         } else {
             requested = ActivityInfo.SCREEN_ORIENTATION_SENSOR;
         }
@@ -949,16 +1008,33 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
         lastRenderSignature = sig;
 
-        final int prevScrollY = dashboardScroll.getScrollY();
-        renderTopBar();
-        renderDashboardContent();
-        dashboardScroll.post(() -> dashboardScroll.scrollTo(0, prevScrollY));
+        final boolean landscape = isLandscapeOrientation();
+        if (landscape) {
+            final int prevLeftY = leftPaneScroll.getScrollY();
+            final int prevRightY = rightPaneScroll.getScrollY();
+            dashboardScroll.setVisibility(View.GONE);
+            landscapeColumnsRow.setVisibility(View.VISIBLE);
+            renderTopBar();
+            renderDashboardContent(true);
+            leftPaneScroll.post(() -> leftPaneScroll.scrollTo(0, prevLeftY));
+            rightPaneScroll.post(() -> rightPaneScroll.scrollTo(0, prevRightY));
+        } else {
+            final int prevScrollY = dashboardScroll.getScrollY();
+            landscapeColumnsRow.setVisibility(View.GONE);
+            dashboardScroll.setVisibility(View.VISIBLE);
+            renderTopBar();
+            renderDashboardContent(false);
+            dashboardScroll.post(() -> dashboardScroll.scrollTo(0, prevScrollY));
+        }
     }
 
     private String buildRenderSignature() {
+        Configuration cfg = getResources().getConfiguration();
         return theme
                 + "|" + audioOn
                 + "|" + orientationMode
+                + "|" + cfg.orientation
+                + "|" + cfg.screenWidthDp
                 + "|" + currentEntityId
                 + "|" + selectedCardId
                 + "|" + voiceLabel
@@ -972,81 +1048,125 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         topBarContainer.removeAllViews();
         topBarContainer.setBackgroundColor(colorBg());
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        Configuration cfg = getResources().getConfiguration();
+        boolean isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean wideHeader = isLandscape && cfg.screenWidthDp >= 560;
 
-        TextView titleTv = new TextView(this);
-        titleTv.setText("Company Director");
-        titleTv.setTextColor(colorText());
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleRow.addView(titleTv, new LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f));
+        if (wideHeader) {
+            topBarContainer.setPadding(dp(12), dp(8), dp(12), dp(0));
 
-        TextView badgeTv = new TextView(this);
-        badgeTv.setText("NATIVE");
-        badgeTv.setTextColor(Color.parseColor("#38BDF8"));
-        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        badgeTv.setTypeface(Typeface.DEFAULT_BOLD);
-        badgeTv.setPadding(dp(8), dp(3), dp(8), dp(3));
-        badgeTv.setBackground(roundedBox(colorCard(), colorBorderActive(), 8, 1));
-        titleRow.addView(badgeTv);
+            LinearLayout headerRow = new LinearLayout(this);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        topBarContainer.addView(titleRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView titleTv = new TextView(this);
+            titleTv.setText("Company Director");
+            titleTv.setTextColor(colorText());
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f);
+            titleLp.rightMargin = dp(8);
+            headerRow.addView(titleTv, titleLp);
 
-        HorizontalScrollView btnScroll = new HorizontalScrollView(this);
-        btnScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        scrollLp.topMargin = dp(8);
+            headerRow.addView(buildActionButtonsRow(true), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            topBarContainer.addView(headerRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            topBarContainer.setPadding(dp(14), dp(10), dp(14), dp(0));
 
-        Button themeBtn = makePillButton(isLightTheme() ? "Tema: Giorno" : "Tema: Notte", false);
-        themeBtn.setOnClickListener(v -> {
-            vibrateMs(15);
-            toggleTheme();
-        });
-        btnRow.addView(themeBtn, pillParams(0));
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        Button audioBtn = makePillButton(audioOn ? "Audio: ON" : "Audio: OFF", audioOn);
-        audioBtn.setOnClickListener(v -> {
-            vibrateMs(15);
-            toggleAudio();
-        });
-        btnRow.addView(audioBtn, pillParams(8));
+            TextView titleTv = new TextView(this);
+            titleTv.setText("Company Director");
+            titleTv.setTextColor(colorText());
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            titleRow.addView(titleTv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        Button rotateBtn = makePillButton(orientationButtonText(), false);
-        rotateBtn.setOnClickListener(v -> {
-            vibrateMs(20);
-            cycleOrientation();
-        });
-        btnRow.addView(rotateBtn, pillParams(8));
+            topBarContainer.addView(titleRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        Button refreshBtn = makePillButton("Aggiorna", false);
-        refreshBtn.setOnClickListener(v -> {
-            vibrateMs(15);
-            fetchDirectorSnapshot(true);
-        });
-        btnRow.addView(refreshBtn, pillParams(8));
+            HorizontalScrollView btnScroll = new HorizontalScrollView(this);
+            btnScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            scrollLp.topMargin = dp(8);
 
-        btnScroll.addView(btnRow);
-        topBarContainer.addView(btnScroll, scrollLp);
+            btnScroll.addView(buildActionButtonsRow(false));
+            topBarContainer.addView(btnScroll, scrollLp);
+        }
+
+        JSONArray entities = snapshotJson != null ? snapshotJson.optJSONArray("entities") : null;
+        if (entities != null && entities.length() > 0) {
+            HorizontalScrollView entityStrip = buildEntitySelectorBar(entities, isLandscape);
+            LinearLayout.LayoutParams entLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            entLp.topMargin = dp(isLandscape ? 6 : 8);
+            topBarContainer.addView(entityStrip, entLp);
+        }
 
         View divider = new View(this);
         divider.setBackgroundColor(colorBorder());
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(1));
-        divLp.topMargin = dp(10);
+        divLp.topMargin = dp(isLandscape ? 6 : 8);
         topBarContainer.addView(divider, divLp);
+    }
+
+    private LinearLayout buildActionButtonsRow(boolean compact) {
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+        int gapDp = compact ? 6 : 8;
+
+        Button themeBtn = makePillButton(isLightTheme() ? "Tema: Giorno" : "Tema: Notte", false, compact);
+        themeBtn.setOnClickListener(v -> {
+            vibrateMs(15);
+            toggleTheme();
+        });
+        btnRow.addView(themeBtn, pillParams(0));
+
+        Button audioBtn = makePillButton(audioOn ? "Audio: ON" : "Audio: OFF", audioOn, compact);
+        audioBtn.setOnClickListener(v -> {
+            vibrateMs(15);
+            toggleAudio();
+        });
+        btnRow.addView(audioBtn, pillParams(gapDp));
+
+        Button rotateBtn = makePillButton(orientationButtonText(), false, compact);
+        rotateBtn.setOnClickListener(v -> {
+            vibrateMs(20);
+            cycleOrientation();
+        });
+        btnRow.addView(rotateBtn, pillParams(gapDp));
+
+        Button refreshBtn = makePillButton("Aggiorna", false, compact);
+        refreshBtn.setOnClickListener(v -> {
+            vibrateMs(15);
+            fetchDirectorSnapshot(true);
+        });
+        btnRow.addView(refreshBtn, pillParams(gapDp));
+
+        return btnRow;
     }
 
     private LinearLayout.LayoutParams pillParams(int leftMarginDp) {
@@ -1057,23 +1177,74 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return lp;
     }
 
-    private Button makePillButton(String text, boolean primary) {
+    private Button makePillButton(String text, boolean primary, boolean compact) {
         Button btn = new Button(this);
         btn.setText(text);
         btn.setAllCaps(false);
+        btn.setSingleLine(true);
         btn.setTextColor(primary ? Color.parseColor("#FFFFFF") : colorText());
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11 : 12);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setMinHeight(dp(40));
-        btn.setMinimumHeight(dp(40));
-        btn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        int minH = dp(compact ? 34 : 38);
+        btn.setMinHeight(minH);
+        btn.setMinimumHeight(minH);
+        int hPad = dp(compact ? 9 : 11);
+        int vPad = dp(compact ? 4 : 6);
+        btn.setPadding(hPad, vPad, hPad, vPad);
         int bg = primary ? colorAccent() : colorCard();
         int border = primary ? colorBorderActive() : colorBorder();
         btn.setBackground(roundedBox(bg, border, 10, 1));
         return btn;
     }
 
-    private void renderDashboardContent() {
+    private void renderDashboardContent(boolean landscape) {
+        JSONObject entity = findCurrentEntity();
+
+        if (landscape) {
+            leftPaneContent.removeAllViews();
+            rightPaneContent.removeAllViews();
+
+            if (!errorMessage.isEmpty()) {
+                leftPaneContent.addView(buildErrorBanner(), blockParams(0, 8));
+            }
+
+            leftPaneContent.addView(buildVoiceRecapCard(), blockParams(0, 8));
+
+            if (entity == null) {
+                leftPaneContent.addView(buildEmptyStateCard(), blockParams(0, 8));
+                rightPaneContent.addView(buildEmptyStateCard(), blockParams(0, 8));
+            } else {
+                leftPaneContent.addView(buildExecutiveRecapCard(entity, true), blockParams(0, 10));
+
+                leftPaneContent.addView(makeSectionLabel("Cancelli e Dogana"), blockParams(2, 6));
+                leftPaneContent.addView(buildGatesAndCustomsSection(entity), blockParams(0, 10));
+
+                rightPaneContent.addView(makeSectionLabel("Gerarchia (Director -> Regie -> Figli)"), blockParams(0, 6));
+                rightPaneContent.addView(buildHierarchySection(entity), blockParams(0, 10));
+
+                JSONArray convoys = entity.optJSONArray("convoys");
+                if (convoys != null && convoys.length() > 0) {
+                    rightPaneContent.addView(makeSectionLabel("Pacchi tra Regie"), blockParams(2, 6));
+                    for (int i = 0; i < convoys.length(); i++) {
+                        JSONObject conv = convoys.optJSONObject(i);
+                        if (conv != null) {
+                            rightPaneContent.addView(buildConvoyCard(conv), blockParams(0, 8));
+                        }
+                    }
+                }
+            }
+
+            TextView footer = new TextView(this);
+            footer.setText("Muro Zero-Leak attivo tra aziende diverse — Zero consumi in pausa");
+            footer.setTextColor(colorMuted());
+            footer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            footer.setGravity(Gravity.CENTER_HORIZONTAL);
+            leftPaneContent.addView(footer, blockParams(4, 8));
+            return;
+        }
+
         dashboardContent.removeAllViews();
 
         if (!errorMessage.isEmpty()) {
@@ -1082,16 +1253,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         dashboardContent.addView(buildVoiceRecapCard(), blockParams(0, 10));
 
-        JSONArray entities = snapshotJson != null ? snapshotJson.optJSONArray("entities") : null;
-        if (entities != null && entities.length() > 0) {
-            dashboardContent.addView(buildEntitySelectorBar(entities), blockParams(0, 12));
-        }
-
-        JSONObject entity = findCurrentEntity();
         if (entity == null) {
             dashboardContent.addView(buildEmptyStateCard(), blockParams(0, 12));
         } else {
-            dashboardContent.addView(buildExecutiveRecapCard(entity), blockParams(0, 12));
+            dashboardContent.addView(buildExecutiveRecapCard(entity, false), blockParams(0, 12));
 
             dashboardContent.addView(makeSectionLabel("Gerarchia (Director -> Regie -> Figli)"), blockParams(2, 8));
             dashboardContent.addView(buildHierarchySection(entity), blockParams(0, 14));
@@ -1188,7 +1353,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return card;
     }
 
-    private HorizontalScrollView buildEntitySelectorBar(JSONArray entities) {
+    private HorizontalScrollView buildEntitySelectorBar(JSONArray entities, boolean compact) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
 
@@ -1207,30 +1372,32 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
-            tab.setPadding(dp(12), dp(10), dp(12), dp(10));
-            tab.setMinimumHeight(dp(48));
+            tab.setPadding(dp(compact ? 10 : 12), dp(compact ? 6 : 9), dp(compact ? 10 : 12), dp(compact ? 6 : 9));
+            tab.setMinimumHeight(dp(compact ? 36 : 44));
             tab.setBackground(roundedBox(
                     active ? colorCardSelected() : colorCard(),
                     active ? colorBorderActive() : colorBorder(),
-                    12,
+                    10,
                     1));
 
             TextView nameTv = new TextView(this);
             nameTv.setText(entName);
             nameTv.setTextColor(colorText());
-            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12 : 13);
             nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+            nameTv.setSingleLine(true);
             tab.addView(nameTv);
 
             if (!tabMeta.isEmpty()) {
                 TextView metaTv = new TextView(this);
                 metaTv.setText(tabMeta);
                 metaTv.setTextColor(colorMuted());
-                metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 10 : 11);
+                metaTv.setSingleLine(true);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-                mlp.topMargin = dp(2);
+                mlp.topMargin = dp(1);
                 tab.addView(metaTv, mlp);
             }
 
@@ -1259,10 +1426,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return scroll;
     }
 
-    private LinearLayout buildExecutiveRecapCard(final JSONObject entity) {
+    private LinearLayout buildExecutiveRecapCard(final JSONObject entity, boolean compact) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        card.setPadding(dp(compact ? 10 : 12), dp(compact ? 10 : 12), dp(compact ? 10 : 12), dp(compact ? 10 : 12));
         card.setBackground(roundedBox(colorCard(), colorBorder(), 12, 1));
 
         JSONObject roll = entity.optJSONObject("rollups");
@@ -1273,12 +1440,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         int pausedCount = roll != null ? roll.optInt("paused_count", 0) : 0;
         int decisionsCount = roll != null ? roll.optInt("pending_decisions_count", queue != null ? queue.length() : 0) : 0;
 
+        int kpiGap = compact ? 4 : 6;
         LinearLayout kpiRow = new LinearLayout(this);
         kpiRow.setOrientation(LinearLayout.HORIZONTAL);
-        kpiRow.addView(buildKpiTile(String.valueOf(regieCount), "Regie"), kpiParams(0));
-        kpiRow.addView(buildKpiTile(String.valueOf(childrenCount), "Figli"), kpiParams(6));
-        kpiRow.addView(buildKpiTile(String.valueOf(pausedCount), "In pausa"), kpiParams(6));
-        kpiRow.addView(buildKpiTile(String.valueOf(decisionsCount), "Decisioni"), kpiParams(6));
+        kpiRow.addView(buildKpiTile(String.valueOf(regieCount), "Regie", compact), kpiParams(0));
+        kpiRow.addView(buildKpiTile(String.valueOf(childrenCount), "Figli", compact), kpiParams(kpiGap));
+        kpiRow.addView(buildKpiTile(String.valueOf(pausedCount), "In pausa", compact), kpiParams(kpiGap));
+        kpiRow.addView(buildKpiTile(String.valueOf(decisionsCount), "Decisioni", compact), kpiParams(kpiGap));
         card.addView(kpiRow);
 
         View sep = new View(this);
@@ -1407,24 +1575,24 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return lp;
     }
 
-    private LinearLayout buildKpiTile(String value, String label) {
+    private LinearLayout buildKpiTile(String value, String label, boolean compact) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(dp(6), dp(8), dp(6), dp(8));
+        box.setPadding(dp(compact ? 3 : 6), dp(compact ? 6 : 8), dp(compact ? 3 : 6), dp(compact ? 6 : 8));
         box.setBackground(roundedBox(colorCardChild(), colorBorder(), 9, 1));
 
         TextView vTv = new TextView(this);
         vTv.setText(value);
         vTv.setTextColor(colorText());
-        vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 15 : 16);
         vTv.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(vTv);
 
         TextView lTv = new TextView(this);
         lTv.setText(label);
         lTv.setTextColor(colorMuted());
-        lTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        lTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 9.5f : 10f);
         lTv.setSingleLine(true);
         lTv.setEllipsize(TextUtils.TruncateAt.END);
         box.addView(lTv);
@@ -1749,12 +1917,15 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         Button btn = new Button(this);
         btn.setText(currentlyPaused ? "Riprendi" : "Pausa");
         btn.setAllCaps(false);
+        btn.setSingleLine(true);
         btn.setTextColor(colorText());
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         btn.setTypeface(Typeface.DEFAULT_BOLD);
-        btn.setMinHeight(dp(40));
-        btn.setMinimumHeight(dp(40));
-        btn.setPadding(dp(12), dp(4), dp(12), dp(4));
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        btn.setMinHeight(dp(38));
+        btn.setMinimumHeight(dp(38));
+        btn.setPadding(dp(11), dp(4), dp(11), dp(4));
         btn.setEnabled(!actionInFlight);
         int bg = currentlyPaused ? Color.argb(50, 16, 185, 129) : Color.argb(36, 9, 132, 227);
         int border = currentlyPaused ? colorGreen() : colorBorder();
@@ -1909,12 +2080,15 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 Button gateBtn = new Button(this);
                 gateBtn.setText(locked ? "Sblocca" : "Blocca");
                 gateBtn.setAllCaps(false);
+                gateBtn.setSingleLine(true);
                 gateBtn.setTextColor(editable ? colorText() : colorMuted());
                 gateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                 gateBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                gateBtn.setMinHeight(dp(40));
-                gateBtn.setMinimumHeight(dp(40));
-                gateBtn.setPadding(dp(12), dp(4), dp(12), dp(4));
+                gateBtn.setMinWidth(0);
+                gateBtn.setMinimumWidth(0);
+                gateBtn.setMinHeight(dp(38));
+                gateBtn.setMinimumHeight(dp(38));
+                gateBtn.setPadding(dp(11), dp(4), dp(11), dp(4));
                 gateBtn.setEnabled(editable && !actionInFlight);
                 gateBtn.setAlpha(editable ? 1.0f : 0.45f);
                 int gBg = locked ? Color.argb(44, 245, 158, 11) : Color.argb(44, 16, 185, 129);
@@ -2037,60 +2211,69 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         pinScroll.removeAllViews();
         pinScroll.setBackgroundColor(colorBg());
 
+        boolean landscape = isLandscapeOrientation();
+
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
         outer.setGravity(Gravity.CENTER);
-        outer.setPadding(dp(20), dp(24), dp(20), dp(24));
+        outer.setPadding(dp(landscape ? 16 : 20), dp(landscape ? 10 : 24), dp(landscape ? 16 : 20), dp(landscape ? 10 : 24));
 
         LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(18), dp(20), dp(18), dp(20));
+        card.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        card.setGravity(landscape ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(landscape ? 16 : 18), dp(landscape ? 14 : 20), dp(landscape ? 16 : 18), dp(landscape ? 14 : 20));
         card.setBackground(roundedBox(colorCard(), colorBorder(), 14, 1));
+
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+        infoCol.setGravity(Gravity.CENTER_HORIZONTAL);
 
         TextView title = new TextView(this);
         title.setText("Sblocco Company Director");
         title.setTextColor(colorText());
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 16 : 17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setGravity(Gravity.CENTER);
-        card.addView(title);
+        infoCol.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("Inserisci il PIN a 6 cifre mostrato sul Mac");
         sub.setTextColor(colorMuted());
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         sub.setGravity(Gravity.CENTER);
-        card.addView(sub, blockParams(4, 14));
+        infoCol.addView(sub, blockParams(4, landscape ? 10 : 14));
 
         LinearLayout dotsRow = new LinearLayout(this);
         dotsRow.setOrientation(LinearLayout.HORIZONTAL);
         dotsRow.setGravity(Gravity.CENTER);
-        dotsRow.setPadding(dp(10), dp(12), dp(10), dp(12));
+        dotsRow.setPadding(dp(10), dp(landscape ? 8 : 12), dp(10), dp(landscape ? 8 : 12));
         dotsRow.setBackground(roundedBox(colorCardChild(), colorBorder(), 10, 1));
         for (int i = 0; i < 6; i++) {
             boolean filled = i < pinBuffer.length();
             TextView slot = new TextView(this);
             slot.setText(filled ? String.valueOf(pinBuffer.charAt(i)) : "-");
             slot.setTextColor(filled ? Color.parseColor("#38BDF8") : colorMuted());
-            slot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            slot.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 18 : 20);
             slot.setTypeface(Typeface.DEFAULT_BOLD);
             slot.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(landscape ? 28 : 34), dp(landscape ? 28 : 34));
             if (i > 0) {
-                sLp.leftMargin = dp(6);
+                sLp.leftMargin = dp(landscape ? 4 : 6);
             }
             dotsRow.addView(slot, sLp);
         }
-        card.addView(dotsRow, blockParams(0, 8));
+        infoCol.addView(dotsRow, blockParams(0, 6));
 
         TextView errTv = new TextView(this);
         errTv.setText(pinError);
         errTv.setTextColor(colorRed());
         errTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         errTv.setGravity(Gravity.CENTER);
-        errTv.setMinHeight(dp(20));
-        card.addView(errTv, blockParams(2, 10));
+        errTv.setMinHeight(dp(18));
+        infoCol.addView(errTv, blockParams(2, landscape ? 0 : 10));
+
+        LinearLayout keypadCol = new LinearLayout(this);
+        keypadCol.setOrientation(LinearLayout.VERTICAL);
 
         String[][] grid = {
             {"1", "2", "3"},
@@ -2099,7 +2282,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             {"Cancella", "0", "Entra"},
         };
 
-        for (String[] rowLabels : grid) {
+        for (int rIdx = 0; rIdx < grid.length; rIdx++) {
+            String[] rowLabels = grid[rIdx];
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             for (int c = 0; c < rowLabels.length; c++) {
@@ -2107,13 +2291,17 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 Button btn = new Button(this);
                 btn.setText(key);
                 btn.setAllCaps(false);
-                btn.setMinHeight(dp(50));
-                btn.setMinimumHeight(dp(50));
+                btn.setSingleLine(true);
+                btn.setMinWidth(0);
+                btn.setMinimumWidth(0);
+                int btnH = dp(landscape ? 42 : 50);
+                btn.setMinHeight(btnH);
+                btn.setMinimumHeight(btnH);
                 btn.setEnabled(!authSubmitting);
 
                 if ("Entra".equals(key)) {
                     btn.setTextColor(Color.parseColor("#FFFFFF"));
-                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 13 : 14);
                     btn.setTypeface(Typeface.DEFAULT_BOLD);
                     btn.setBackground(roundedBox(colorAccent(), colorBorderActive(), 10, 1));
                     btn.setOnClickListener(v -> {
@@ -2124,7 +2312,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     });
                 } else if ("Cancella".equals(key)) {
                     btn.setTextColor(colorMuted());
-                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 12 : 13);
                     btn.setTypeface(Typeface.DEFAULT_BOLD);
                     btn.setBackground(roundedBox(colorCardChild(), colorBorder(), 10, 1));
                     btn.setOnClickListener(v -> {
@@ -2135,7 +2323,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     });
                 } else {
                     btn.setTextColor(colorText());
-                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                    btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 16 : 18);
                     btn.setTypeface(Typeface.DEFAULT_BOLD);
                     btn.setBackground(roundedBox(colorCardChild(), colorBorder(), 10, 1));
                     btn.setOnClickListener(v -> {
@@ -2156,11 +2344,22 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
                 LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 if (c > 0) {
-                    kLp.leftMargin = dp(8);
+                    kLp.leftMargin = dp(landscape ? 6 : 8);
                 }
                 row.addView(btn, kLp);
             }
-            card.addView(row, blockParams(0, 8));
+            int rowBottom = (rIdx == grid.length - 1) ? 0 : (landscape ? 6 : 8);
+            keypadCol.addView(row, blockParams(0, rowBottom));
+        }
+
+        if (landscape) {
+            LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.44f);
+            infoLp.rightMargin = dp(16);
+            card.addView(infoCol, infoLp);
+            card.addView(keypadCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.56f));
+        } else {
+            card.addView(infoCol, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(keypadCol, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
