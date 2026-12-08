@@ -1037,9 +1037,9 @@ function buildSingleEntityView({
   const decisions_queue = [];
   const pausedChatIds = new Set();
   for (const r of regie) {
+    const rNode = nodesMap[r.chat_id] || nodesMap[r.root_chat_id] || {};
     if (r.paused && r.chat_id) pausedChatIds.add(r.chat_id);
     if (r.waiting_human) {
-      const rNode = nodesMap[r.chat_id] || nodesMap[r.root_chat_id] || {};
       const reason = String(rNode?.needs_human?.reason || '').trim() ||
         (lang === 'it' ? 'In attesa di conferma umana (SÌ per approvare, NO per mettere in pausa).' : 'Waiting for human approval (YES to approve, NO to pause).');
       decisions_queue.push({
@@ -1053,22 +1053,24 @@ function buildSingleEntityView({
         voice: lang === 'it' ? `${r.name} chiede conferma: ${reason}` : `${r.name} needs approval: ${reason}`,
       });
     } else if (r.paused) {
-      const sum = r.pause_reason || (lang === 'it' ? 'Regia in pausa da Company Director.' : 'Orchestrator paused by Company Director.');
-      decisions_queue.push({
-        id: `paused:${r.chat_id}`,
-        kind: 'paused_chat',
-        chat_id: r.chat_id,
-        entity_id: entityId,
-        gate_key: '',
-        title: r.name,
-        summary: sum,
-        voice: lang === 'it' ? `${r.name} è in pausa: ${sum}` : `${r.name} is paused: ${sum}`,
-      });
+      if (rNode?.director_hold?.queue_dismissed !== true) {
+        const sum = r.pause_reason || (lang === 'it' ? 'Regia in pausa da Company Director.' : 'Orchestrator paused by Company Director.');
+        decisions_queue.push({
+          id: `paused:${r.chat_id}`,
+          kind: 'paused_chat',
+          chat_id: r.chat_id,
+          entity_id: entityId,
+          gate_key: '',
+          title: r.name,
+          summary: sum,
+          voice: lang === 'it' ? `${r.name} è in pausa: ${sum}` : `${r.name} is paused: ${sum}`,
+        });
+      }
     }
     for (const c of r.children || []) {
+      const cNode = nodesMap[c.chat_id] || {};
       if (c.paused && c.chat_id) pausedChatIds.add(c.chat_id);
       if (c.waiting_human) {
-        const cNode = nodesMap[c.chat_id] || {};
         const cReason = String(cNode?.needs_human?.reason || '').trim() ||
           (lang === 'it' ? 'Stanza figlia in attesa di conferma.' : 'Child room waiting for human approval.');
         decisions_queue.push({
@@ -1082,23 +1084,32 @@ function buildSingleEntityView({
           voice: lang === 'it' ? `${c.title} chiede conferma: ${cReason}` : `${c.title} needs approval: ${cReason}`,
         });
       } else if (c.paused && !r.paused) {
-        const cSum = c.pause_reason || (lang === 'it' ? 'Stanza figlia in pausa da Company Director.' : 'Child room paused by Company Director.');
-        decisions_queue.push({
-          id: `paused:${c.chat_id}`,
-          kind: 'paused_chat',
-          chat_id: c.chat_id,
-          entity_id: entityId,
-          gate_key: '',
-          title: c.title,
-          summary: cSum,
-          voice: lang === 'it' ? `${c.title} è in pausa: ${cSum}` : `${c.title} is paused: ${cSum}`,
-        });
+        if (cNode?.director_hold?.queue_dismissed !== true) {
+          const cSum = c.pause_reason || (lang === 'it' ? 'Stanza figlia in pausa da Company Director.' : 'Child room paused by Company Director.');
+          decisions_queue.push({
+            id: `paused:${c.chat_id}`,
+            kind: 'paused_chat',
+            chat_id: c.chat_id,
+            entity_id: entityId,
+            gate_key: '',
+            title: c.title,
+            summary: cSum,
+            voice: lang === 'it' ? `${c.title} è in pausa: ${cSum}` : `${c.title} is paused: ${cSum}`,
+          });
+        }
       }
     }
   }
 
   for (const g of gates_list) {
     if (g.locked && g.editable !== false) {
+      const rawGate =
+        entity.gates && typeof entity.gates === 'object' && !Array.isArray(entity.gates)
+          ? entity.gates[g.key]
+          : null;
+      if (rawGate && typeof rawGate === 'object' && rawGate.queue_dismissed === true) {
+        continue;
+      }
       decisions_queue.push({
         id: `gate:${entityId}:${g.key}`,
         kind: 'locked_gate',
@@ -1113,16 +1124,24 @@ function buildSingleEntityView({
   }
 
   if (customs.status === 'warn') {
-    decisions_queue.push({
-      id: `customs:${entityId}`,
-      kind: 'customs_warn',
-      chat_id: '',
-      entity_id: entityId,
-      gate_key: '',
-      title: customs.title,
-      summary: customs.sub,
-      voice: customs.voice,
-    });
+    const ack = entity.customs_ack && typeof entity.customs_ack === 'object' ? entity.customs_ack : null;
+    const isAcked = Boolean(ack?.acknowledged === true);
+    const ackModFiles = Number(ack?.modified_files);
+    const curModFiles = Number(customs.total_modified_files);
+    const isDismissed = isAcked && (ackModFiles < 0 || ackModFiles === curModFiles);
+    if (!isDismissed) {
+      decisions_queue.push({
+        id: `customs:${entityId}`,
+        kind: 'customs_warn',
+        chat_id: '',
+        entity_id: entityId,
+        gate_key: '',
+        modified_files: customs.total_modified_files,
+        title: customs.title,
+        summary: customs.sub,
+        voice: customs.voice,
+      });
+    }
   }
 
   const rawRollups = entity.rollups && typeof entity.rollups === 'object' ? entity.rollups : {};
@@ -1462,11 +1481,13 @@ export function toggleEntityGate(options = {}) {
 
   if (curGate && typeof curGate === 'object' && !Array.isArray(curGate)) {
     curGate.locked = nextLocked;
+    curGate.queue_dismissed = false;
     curGate.note = nextLocked ? 'Locked via Company Director panel' : 'Approved via Company Director panel';
     curGate.updated_at = nowIso;
   } else {
     targetEntity.gates[gateKey] = {
       locked: nextLocked,
+      queue_dismissed: false,
       note: nextLocked ? 'Locked via Company Director panel' : 'Approved via Company Director panel',
       updated_at: nowIso,
     };
@@ -1511,6 +1532,7 @@ export function setChatHold(options = {}) {
   resolved.node.director_hold = {
     paused,
     reason,
+    queue_dismissed: false,
     updated_at: nowIso,
   };
   resolved.node.updated_at = nowIso;
@@ -1532,6 +1554,7 @@ export function applyDirectorDecision(options = {}) {
   const rawChatId = String(options.chatId || '').trim();
   const entityId = String(options.entityId || '').trim();
   const gateKey = String(options.gateKey || '').trim();
+  const kind = String(options.kind || '').trim();
   const decision = String(options.decision || '').trim().toLowerCase();
   const note = String(options.note || '').trim();
 
@@ -1555,6 +1578,112 @@ export function applyDirectorDecision(options = {}) {
 
   const nowIso = new Date().toISOString();
 
+  if (kind === 'customs_warn' && entityId && !rawChatId && !gateKey) {
+    const targetEntity = findRegistryEntity(reg, entityId);
+    if (!targetEntity || typeof targetEntity !== 'object') {
+      return { ok: false, error: `Entity '${entityId}' not found` };
+    }
+    const rawModFiles = options.modifiedFiles ?? options.modified_files;
+    const hasModFiles =
+      rawModFiles !== undefined &&
+      rawModFiles !== null &&
+      String(rawModFiles).trim() !== '' &&
+      Number.isFinite(Number(rawModFiles));
+    const modFilesNum = hasModFiles ? Number(rawModFiles) : -1;
+
+    targetEntity.customs_ack = {
+      acknowledged: true,
+      modified_files: modFilesNum,
+      updated_at: nowIso,
+    };
+    targetEntity.last_director_decision = {
+      decision,
+      kind: 'customs_warn',
+      modified_files: modFilesNum,
+      note,
+      updated_at: nowIso,
+    };
+    targetEntity.updated_at = nowIso;
+    reg.updated_at = nowIso;
+
+    if (decision === 'approve') {
+      const wr = writeRegistryAtomic(registryPath, reg);
+      if (!wr.ok) return wr;
+      return {
+        ok: true,
+        entity_id: entityId,
+        kind: 'customs_warn',
+        decision: 'approve',
+        acknowledged: true,
+        modified_files: modFilesNum,
+        updated_at: nowIso,
+      };
+    }
+
+    const pausedChatIds = [];
+    const candidateRootIds = new Set();
+    const explicitRoots = Array.isArray(targetEntity.regia_roots) ? targetEntity.regia_roots : [];
+    for (const rIdRaw of explicitRoots) {
+      const rId = String(rIdRaw || '').trim();
+      if (rId && !FORBIDDEN_PROTO_KEYS.has(rId)) {
+        candidateRootIds.add(rId);
+      }
+    }
+    const trees = reg.trees && typeof reg.trees === 'object' && !Array.isArray(reg.trees) ? reg.trees : {};
+    for (const [tKey, tVal] of Object.entries(trees)) {
+      if (!tVal || typeof tVal !== 'object' || FORBIDDEN_PROTO_KEYS.has(tKey)) continue;
+      const tEnt = String(tVal.entity_id || '').trim();
+      const tStatus = String(tVal.status || 'ACTIVE').trim().toUpperCase();
+      if (tEnt === entityId && tStatus !== 'CLOSED' && tStatus !== 'ARCHIVED') {
+        const rootId = String(tVal.root_chat_id || tKey).trim();
+        if (rootId && !FORBIDDEN_PROTO_KEYS.has(rootId)) {
+          candidateRootIds.add(rootId);
+        }
+      }
+    }
+
+    for (const candId of candidateRootIds) {
+      const tObj = trees[candId];
+      if (tObj && typeof tObj === 'object') {
+        const tEnt = String(tObj.entity_id || '').trim();
+        const tStatus = String(tObj.status || 'ACTIVE').trim().toUpperCase();
+        if ((tEnt && tEnt !== entityId) || tStatus === 'CLOSED' || tStatus === 'ARCHIVED') {
+          continue;
+        }
+      }
+      const resolvedRegia = resolveRegistryNode(reg, candId);
+      if (!resolvedRegia || !resolvedRegia.node) continue;
+      const rNode = resolvedRegia.node;
+      const nStatus = String(rNode.status || 'ACTIVE').trim().toUpperCase();
+      if (nStatus === 'DONE' || nStatus === 'ARCHIVED' || nStatus === 'CLOSED') continue;
+      const alreadyPaused =
+        Boolean(rNode?.director_hold?.paused) || nStatus === 'PAUSED' || nStatus === 'DORMANT';
+      if (!alreadyPaused) {
+        rNode.director_hold = {
+          paused: true,
+          reason: note || 'Paused on Customs warning (NO)',
+          queue_dismissed: true,
+          updated_at: nowIso,
+        };
+        rNode.updated_at = nowIso;
+        pausedChatIds.push(resolvedRegia.chatId);
+      }
+    }
+
+    const wr = writeRegistryAtomic(registryPath, reg);
+    if (!wr.ok) return wr;
+    return {
+      ok: true,
+      entity_id: entityId,
+      kind: 'customs_warn',
+      decision: 'reject',
+      paused_chat_ids: pausedChatIds,
+      acknowledged: true,
+      modified_files: modFilesNum,
+      updated_at: nowIso,
+    };
+  }
+
   if (gateKey && entityId && !rawChatId) {
     const targetEntity = findRegistryEntity(reg, entityId);
     if (!targetEntity || typeof targetEntity !== 'object') {
@@ -1564,15 +1693,18 @@ export function applyDirectorDecision(options = {}) {
       targetEntity.gates = {};
     }
     const nextLocked = decision === 'reject';
+    const queueDismissed = decision === 'reject';
     const curGate = targetEntity.gates[gateKey];
     const gateNote = note || (nextLocked ? 'Locked via Company Director panel' : 'Approved via Company Director panel');
     if (curGate && typeof curGate === 'object' && !Array.isArray(curGate)) {
       curGate.locked = nextLocked;
+      curGate.queue_dismissed = queueDismissed;
       curGate.note = gateNote;
       curGate.updated_at = nowIso;
     } else {
       targetEntity.gates[gateKey] = {
         locked: nextLocked,
+        queue_dismissed: queueDismissed,
         note: gateNote,
         updated_at: nowIso,
       };
@@ -1591,9 +1723,11 @@ export function applyDirectorDecision(options = {}) {
     return {
       ok: true,
       entity_id: entityId,
+      kind: kind || 'locked_gate',
       gate_key: gateKey,
       decision,
       locked: nextLocked,
+      queue_dismissed: queueDismissed,
       note,
       updated_at: nowIso,
     };
@@ -1610,7 +1744,12 @@ export function applyDirectorDecision(options = {}) {
 
   const node = resolved.node;
   if (decision === 'approve') {
-    node.director_hold = { paused: false, reason: '', updated_at: nowIso };
+    node.director_hold = {
+      paused: false,
+      reason: '',
+      queue_dismissed: false,
+      updated_at: nowIso,
+    };
     if (String(node.status || '').toUpperCase() === 'WAITING_HUMAN') {
       node.status = 'ACTIVE';
     }
@@ -1620,11 +1759,33 @@ export function applyDirectorDecision(options = {}) {
       node.needs_human.acked_ts = Date.now() / 1000;
     }
   } else {
-    node.director_hold = {
-      paused: true,
-      reason: note || 'Paused by Director (NO)',
-      updated_at: nowIso,
-    };
+    const wasPaused =
+      Boolean(node?.director_hold?.paused) ||
+      kind === 'paused_chat' ||
+      String(node.status || '').toUpperCase() === 'PAUSED';
+    if (wasPaused) {
+      node.director_hold = {
+        ...(node.director_hold && typeof node.director_hold === 'object' ? node.director_hold : {}),
+        paused: true,
+        queue_dismissed: true,
+        updated_at: nowIso,
+      };
+    } else {
+      node.director_hold = {
+        paused: true,
+        reason: note || 'Paused by Director (NO)',
+        queue_dismissed: false,
+        updated_at: nowIso,
+      };
+      if (String(node.status || '').toUpperCase() === 'WAITING_HUMAN') {
+        node.status = 'ACTIVE';
+      }
+      if (node.needs_human && typeof node.needs_human === 'object') {
+        node.needs_human.ack = true;
+        node.needs_human.acked_at = nowIso;
+        node.needs_human.acked_ts = Date.now() / 1000;
+      }
+    }
   }
 
   node.last_director_decision = {
@@ -1643,6 +1804,7 @@ export function applyDirectorDecision(options = {}) {
     chat_id: resolved.chatId,
     decision,
     paused: Boolean(node.director_hold.paused),
+    queue_dismissed: Boolean(node.director_hold.queue_dismissed),
     status: String(node.status || 'ACTIVE'),
     note,
     updated_at: nowIso,
@@ -1706,6 +1868,8 @@ if (process.argv[1] && basename(process.argv[1]) === 'data_loader.mjs') {
       chatId: cli.chat || cli['chat-id'] || '',
       entityId: cli.entity || cli['entity-id'] || '',
       gateKey: cli.gate || cli['gate-key'] || '',
+      kind: cli.kind || '',
+      modifiedFiles: cli['modified-files'] ?? cli.modifiedFiles,
       decision: cli.decision || '',
       note: cli.note || '',
     });

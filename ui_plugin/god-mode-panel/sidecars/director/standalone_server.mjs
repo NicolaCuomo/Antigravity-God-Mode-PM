@@ -342,9 +342,14 @@ export function startStandaloneServer(options = {}) {
           const chatId = String(params.chatId || params.chat_id || '').trim();
           const entityId = String(params.entityId || params.entity_id || '').trim();
           const gateKey = String(params.gateKey || params.gate_key || '').trim();
+          const kind = String(params.kind || '').trim();
+          const modifiedFiles = params.modifiedFiles ?? params.modified_files;
           const decision = String(params.decision || '').trim().toLowerCase();
           const note = typeof params.note === 'string' ? params.note.trim() : '';
-          if (!decision || (!chatId && !(entityId && gateKey))) {
+          const validTarget = Boolean(
+            chatId || (entityId && gateKey) || (kind === 'customs_warn' && entityId),
+          );
+          if (!decision || !validTarget) {
             return sendJson(res, 400, { ok: false, error: 'Missing decision or target identifier' });
           }
           const result = applyDirectorDecision({
@@ -352,6 +357,8 @@ export function startStandaloneServer(options = {}) {
             chatId,
             entityId,
             gateKey,
+            kind,
+            modifiedFiles,
             decision,
             note,
           });

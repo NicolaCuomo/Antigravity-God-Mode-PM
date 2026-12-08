@@ -935,6 +935,180 @@ console.log(JSON.stringify({{
             if proc2.stderr:
                 proc2.stderr.close()
 
+    def test_09_decision_queue_customs_ack_locked_gate_and_paused_chat_dismiss(self) -> None:
+        shared_repo = self.base / "shared_queue_repo"
+        _init_synthetic_git_repo(shared_repo)
+        (shared_repo / "dirty_one.js").write_text("export const a = 1;\n", encoding="utf-8")
+
+        reg_path = self.runtime_dir / "registry.json"
+        reg_path.write_text(
+            json.dumps(
+                {
+                    "version": "2.2",
+                    "entities": {
+                        "ent_q1": {
+                            "entity_id": "ent_q1",
+                            "entity_name": "Alpha Queue Org",
+                            "regia_roots": ["regia_q1"],
+                            "gates": {"deploy": {"locked": True}},
+                        },
+                        "ent_q2": {
+                            "entity_id": "ent_q2",
+                            "entity_name": "Beta Queue Org",
+                            "regia_roots": ["regia_q2"],
+                            "gates": {"deploy": {"locked": False}},
+                        },
+                    },
+                    "trees": {
+                        "regia_q1": {
+                            "root_chat_id": "regia_q1",
+                            "active_regia_id": "regia_q1",
+                            "entity_id": "ent_q1",
+                            "project_title": "Alpha App",
+                            "workspace_path": str(shared_repo),
+                            "status": "ACTIVE",
+                        },
+                        "regia_q2": {
+                            "root_chat_id": "regia_q2",
+                            "active_regia_id": "regia_q2",
+                            "entity_id": "ent_q2",
+                            "project_title": "Beta App",
+                            "workspace_path": str(shared_repo),
+                            "status": "ACTIVE",
+                        },
+                    },
+                    "nodes": {
+                        "regia_q1": {
+                            "chat_id": "regia_q1",
+                            "root_chat_id": "regia_q1",
+                            "role": "regia",
+                            "status": "ACTIVE",
+                            "director_hold": {"paused": True, "reason": "Initial pause"},
+                        },
+                        "regia_q2": {
+                            "chat_id": "regia_q2",
+                            "root_chat_id": "regia_q2",
+                            "role": "regia",
+                            "status": "ACTIVE",
+                        },
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        proc, url = self._start_standalone_server("246810")
+        try:
+            st_pin, body_pin, hdr_pin = self._http_req(
+                f"{url}/api/auth/pin",
+                method="POST",
+                body={"pin": "246810"},
+            )
+            self.assertEqual(st_pin, 200)
+            csrf = body_pin["csrfToken"]
+            cookie_pair = hdr_pin.get("Set-Cookie", "").split(";", 1)[0]
+            auth_headers = {"Cookie": cookie_pair, "X-Director-Csrf": csrf}
+
+            st_dir, snap_0, _ = self._http_req(f"{url}/api/director", headers={"Cookie": cookie_pair})
+            self.assertEqual(st_dir, 200)
+            ent_q1 = snap_0["entities"][0]
+            self.assertEqual(
+                [d["kind"] for d in ent_q1["decisions_queue"]],
+                ["paused_chat", "locked_gate", "customs_warn"],
+            )
+            customs_item = ent_q1["decisions_queue"][2]
+            self.assertEqual(customs_item["modified_files"], 1)
+
+            # 1) NO on already-paused paused_chat -> keeps paused=True, dismisses from queue so queue advances
+            st_p, body_p, _ = self._http_req(
+                f"{url}/api/decision",
+                method="POST",
+                body={"kind": "paused_chat", "chatId": "regia_q1", "entityId": "ent_q1", "decision": "reject"},
+                headers=auth_headers,
+            )
+            self.assertEqual(st_p, 200)
+            self.assertTrue(body_p["paused"])
+            self.assertTrue(body_p["queue_dismissed"])
+            q1_after_p = body_p["snapshot"]["entities"][0]
+            self.assertTrue(q1_after_p["regie"][0]["paused"])
+            self.assertEqual([d["kind"] for d in q1_after_p["decisions_queue"]], ["locked_gate", "customs_warn"])
+
+            # 2) NO on locked_gate -> keeps gate locked in gates_list, dismisses from queue so queue advances
+            st_g, body_g, _ = self._http_req(
+                f"{url}/api/decision",
+                method="POST",
+                body={"kind": "locked_gate", "entityId": "ent_q1", "gateKey": "deploy", "decision": "reject"},
+                headers=auth_headers,
+            )
+            self.assertEqual(st_g, 200)
+            self.assertTrue(body_g["locked"])
+            self.assertTrue(body_g["queue_dismissed"])
+            q1_after_g = body_g["snapshot"]["entities"][0]
+            self.assertTrue(q1_after_g["gates_list"][0]["locked"])
+            self.assertEqual([d["kind"] for d in q1_after_g["decisions_queue"]], ["customs_warn"])
+
+            # 3) SI (approve) on customs_warn -> persists customs_ack, removes from decisions_queue, keeps customs card
+            st_c, body_c, _ = self._http_req(
+                f"{url}/api/decision",
+                method="POST",
+                body={
+                    "kind": "customs_warn",
+                    "entityId": "ent_q1",
+                    "modifiedFiles": 1,
+                    "decision": "approve",
+                },
+                headers=auth_headers,
+            )
+            self.assertEqual(st_c, 200)
+            self.assertTrue(body_c["acknowledged"])
+            q1_after_c = body_c["snapshot"]["entities"][0]
+            self.assertEqual(q1_after_c["decisions_queue"], [])
+            self.assertEqual(q1_after_c["customs"]["status"], "warn")
+            persisted = json.loads(reg_path.read_text(encoding="utf-8"))
+            self.assertTrue(persisted["entities"]["ent_q1"]["customs_ack"]["acknowledged"])
+            self.assertEqual(persisted["entities"]["ent_q1"]["customs_ack"]["modified_files"], 1)
+
+            # 4) NO (reject) on customs_warn for ent_q2 -> pauses active regia_q2 and acknowledges customs_warn
+            st_c2, body_c2, _ = self._http_req(
+                f"{url}/api/decision",
+                method="POST",
+                body={
+                    "kind": "customs_warn",
+                    "entityId": "ent_q2",
+                    "modifiedFiles": 1,
+                    "decision": "reject",
+                },
+                headers=auth_headers,
+            )
+            self.assertEqual(st_c2, 200)
+            self.assertEqual(body_c2["paused_chat_ids"], ["regia_q2"])
+            q2_after = body_c2["snapshot"]["entities"][1]
+            self.assertTrue(q2_after["regie"][0]["paused"])
+            self.assertEqual(q2_after["decisions_queue"], [])
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+
+        # 5) Changing dirty file count re-surfaces customs_warn automatically on ent_q1
+        (shared_repo / "dirty_two.js").write_text("export const b = 2;\n", encoding="utf-8")
+        snap_resurfaced = self._run_loader_cli(["snapshot", "--bypass-cache"])
+        q1_resurfaced = snap_resurfaced["entities"][0]
+        self.assertEqual([d["kind"] for d in q1_resurfaced["decisions_queue"]], ["customs_warn"])
+        self.assertEqual(q1_resurfaced["decisions_queue"][0]["modified_files"], 2)
+
+        # 6) toggleEntityGate unlock -> relock resets queue_dismissed so locked_gate re-surfaces
+        tog_1 = self._run_loader_cli(["toggle-gate", "--entity", "ent_q1", "--gate", "deploy"])
+        self.assertFalse(tog_1["locked"])
+        tog_2 = self._run_loader_cli(["toggle-gate", "--entity", "ent_q1", "--gate", "deploy"])
+        self.assertTrue(tog_2["locked"])
+        snap_relocked = self._run_loader_cli(["snapshot", "--bypass-cache"])
+        self.assertIn("locked_gate", [d["kind"] for d in snap_relocked["entities"][0]["decisions_queue"]])
+
 
 if __name__ == "__main__":
     unittest.main()

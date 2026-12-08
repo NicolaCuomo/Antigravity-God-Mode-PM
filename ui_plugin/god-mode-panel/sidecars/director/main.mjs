@@ -168,18 +168,31 @@ app.api(
     const chatId = String(params.chatId || params.chat_id || '').trim();
     const entityId = String(params.entityId || params.entity_id || '').trim();
     const gateKey = String(params.gateKey || params.gate_key || '').trim();
+    const kind = String(params.kind || '').trim();
+    const modifiedFiles = params.modifiedFiles ?? params.modified_files;
     const decision = String(params.decision || '').trim().toLowerCase();
     const note = typeof params.note === 'string' ? params.note.trim() : '';
     const lang = typeof params.lang === 'string' ? params.lang.trim() : '';
 
-    if (!decision || (!chatId && !(entityId && gateKey))) {
+    const validTarget = Boolean(
+      chatId || (entityId && gateKey) || (kind === 'customs_warn' && entityId),
+    );
+    if (!decision || !validTarget) {
       return new Response(JSON.stringify({ ok: false, error: 'Missing decision or target identifier' }), {
         status: 400,
         contentType: 'application/json',
       });
     }
 
-    const result = applyDirectorDecision({ chatId, entityId, gateKey, decision, note });
+    const result = applyDirectorDecision({
+      chatId,
+      entityId,
+      gateKey,
+      kind,
+      modifiedFiles,
+      decision,
+      note,
+    });
     if (!result.ok) {
       const code = String(result.error || '').includes('Invalid decision') ? 400 : 404;
       return new Response(JSON.stringify(result), {

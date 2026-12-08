@@ -220,9 +220,8 @@
     font-size: 13px;
     font-weight: 700;
     display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    word-break: break-word;
   }
 
   .entity-tab-meta {
@@ -1273,6 +1272,7 @@
               data-chat-id="${esc(topDecision.chat_id || '')}"
               data-entity-id="${esc(topDecision.entity_id || ent.entity_id)}"
               data-gate-key="${esc(topDecision.gate_key || '')}"
+              data-modified-files="${esc(topDecision.modified_files ?? '')}"
               ${state.actionInFlight ? 'disabled' : ''}
             >${esc(tr.yesBtn)}</button>
             <button
@@ -1283,6 +1283,7 @@
               data-chat-id="${esc(topDecision.chat_id || '')}"
               data-entity-id="${esc(topDecision.entity_id || ent.entity_id)}"
               data-gate-key="${esc(topDecision.gate_key || '')}"
+              data-modified-files="${esc(topDecision.modified_files ?? '')}"
               ${state.actionInFlight ? 'disabled' : ''}
             >${esc(tr.noBtn)}</button>
           </div>
@@ -1562,7 +1563,12 @@
         const chatId = btn.getAttribute('data-chat-id') || '';
         const entityId = btn.getAttribute('data-entity-id') || '';
         const gateKey = btn.getAttribute('data-gate-key') || '';
-        await handleDirectorDecision({ decision, kind, chatId, entityId, gateKey, ent });
+        const rawModFiles = btn.getAttribute('data-modified-files');
+        const modifiedFiles =
+          rawModFiles !== null && rawModFiles !== '' && Number.isFinite(Number(rawModFiles))
+            ? Number(rawModFiles)
+            : undefined;
+        await handleDirectorDecision({ decision, kind, chatId, entityId, gateKey, modifiedFiles, ent });
       });
     });
   }
@@ -1684,28 +1690,25 @@
     }
   }
 
-  async function handleDirectorDecision({ decision, kind, chatId, entityId, gateKey, ent }) {
-    if (kind === 'customs_warn') {
-      const customs = ent?.customs || {};
-      if (decision === 'approve') {
-        state.selectedCardId = `customs:${entityId}`;
-        state.voiceInitialized = true;
-        speak(customs.title || 'Customs', customs.voice || customs.sub || '');
-        state.lastRenderSig = '';
-        renderAll();
-        return;
-      }
-      const firstRegiaId = ent?.regie?.[0]?.chat_id || '';
-      if (firstRegiaId) {
-        await handleChatHold(firstRegiaId, true);
-      }
-      return;
-    }
-
+  async function handleDirectorDecision({ decision, kind, chatId, entityId, gateKey, modifiedFiles, ent }) {
     state.actionInFlight = true;
     showErrorBanner('');
     renderAll();
     try {
+      const resolvedModFiles =
+        Number.isFinite(modifiedFiles)
+          ? modifiedFiles
+          : kind === 'customs_warn' && Number.isFinite(Number(ent?.customs?.total_modified_files))
+            ? Number(ent.customs.total_modified_files)
+            : undefined;
+      const bodyPayload = {
+        kind,
+        chatId,
+        entityId,
+        gateKey,
+        decision,
+        ...(resolvedModFiles !== undefined ? { modifiedFiles: resolvedModFiles } : {}),
+      };
       const qs = new URLSearchParams({
         ...(forcedLang ? { lang: forcedLang } : {}),
         ...(currentConversationId() ? { conversationId: currentConversationId() } : {}),
@@ -1713,7 +1716,7 @@
       const res = await sidecarFetch(`/api/decision${qs ? `?${qs}` : ''}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chatId, entityId, gateKey, decision }),
+        body: JSON.stringify(bodyPayload),
       });
       if (res.status === 401 && window.__GOD_MODE_STANDALONE__) {
         state.pinRequired = true;
@@ -1728,12 +1731,25 @@
         await pollDirector(false);
       }
       state.voiceInitialized = true;
-      speak(
-        'Company Director',
-        decision === 'approve'
-          ? (state.lang === 'it' ? 'Decisione SÌ registrata.' : 'YES approval recorded.')
-          : (state.lang === 'it' ? 'Decisione NO registrata.' : 'NO hold recorded.'),
-      );
+      let feedbackMsg;
+      if (kind === 'customs_warn') {
+        feedbackMsg = decision === 'approve'
+          ? (state.lang === 'it' ? 'Confermato: avviso Dogana archiviato.' : 'Confirmed: Customs alert acknowledged.')
+          : (state.lang === 'it' ? 'Regia fermata per avviso Dogana.' : 'Orchestrator paused on Customs alert.');
+      } else if (kind === 'locked_gate') {
+        feedbackMsg = decision === 'approve'
+          ? (state.lang === 'it' ? 'Cancello sbloccato.' : 'Gate unlocked.')
+          : (state.lang === 'it' ? 'Confermato: cancello resta bloccato.' : 'Confirmed: gate remains locked.');
+      } else if (kind === 'paused_chat') {
+        feedbackMsg = decision === 'approve'
+          ? (state.lang === 'it' ? 'Ripresa: chat sbloccata.' : 'Resumed: chat unlocked.')
+          : (state.lang === 'it' ? 'Confermato: chat resta in pausa.' : 'Confirmed: chat stays paused.');
+      } else {
+        feedbackMsg = decision === 'approve'
+          ? (state.lang === 'it' ? 'Approvato: chat attiva.' : 'Approved: chat active.')
+          : (state.lang === 'it' ? 'Pausa: chat fermata.' : 'Paused: chat put on hold.');
+      }
+      speak('Company Director', feedbackMsg);
     } catch (err) {
       failAction('Director Decision', err);
     } finally {

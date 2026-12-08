@@ -29,6 +29,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,6 +53,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final int READ_TIMEOUT_MS = 12000;
     private static final long POLL_INTERVAL_MS = 4000L;
     private static final long RECONNECT_INTERVAL_MS = 3000L;
+    private static final long ACTION_BANNER_DURATION_MS = 4500L;
+
+    private static final int BANNER_GREEN = 1;
+    private static final int BANNER_AMBER = 2;
+    private static final int BANNER_RED = 3;
 
     private static final String PREFS_NAME = "gm_director_prefs";
     private static final String PREF_THEME = "theme";
@@ -95,6 +101,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private boolean voiceInitialized = false;
     private boolean actionInFlight = false;
     private String errorMessage = "";
+    private String actionBannerText = "";
+    private int actionBannerTone = BANNER_GREEN;
+    private Toast activeToast = null;
     private String lastConnectError = "";
     private String lastRenderSignature = "";
     private boolean isResumed = false;
@@ -130,6 +139,16 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 return;
             }
             attemptConnectOrAuth();
+        }
+    };
+
+    private final Runnable clearActionBannerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!actionBannerText.isEmpty()) {
+                actionBannerText = "";
+                renderCurrentState(false);
+            }
         }
     };
 
@@ -186,6 +205,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     protected void onDestroy() {
         isResumed = false;
         stopScheduledTimers();
+        mainHandler.removeCallbacks(clearActionBannerRunnable);
+        if (activeToast != null) {
+            activeToast.cancel();
+            activeToast = null;
+        }
         networkExecutor.shutdownNow();
         if (tts != null) {
             tts.stop();
@@ -467,6 +491,22 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private void stopSpeaking() {
         if (tts != null) {
             tts.stop();
+        }
+    }
+
+    private void showActionBanner(String message, int tone, boolean showToast) {
+        mainHandler.removeCallbacks(clearActionBannerRunnable);
+        actionBannerText = message != null ? message.trim() : "";
+        actionBannerTone = tone;
+        if (!actionBannerText.isEmpty()) {
+            mainHandler.postDelayed(clearActionBannerRunnable, ACTION_BANNER_DURATION_MS);
+            if (showToast) {
+                if (activeToast != null) {
+                    activeToast.cancel();
+                }
+                activeToast = Toast.makeText(this, actionBannerText, Toast.LENGTH_SHORT);
+                activeToast.show();
+            }
         }
     }
 
@@ -759,7 +799,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 handleMutationResponse(
                         res,
                         "Director Hold",
-                        paused ? "Chat messa in pausa dal Director." : "Chat ripresa dal Director.",
+                        paused ? "Chat messa in pausa dal Director." : "Ripresa: chat sbloccata.",
+                        paused ? "Chat messa in pausa dal Director" : "Ripresa: chat sbloccata",
+                        paused ? BANNER_AMBER : BANNER_GREEN,
                         null);
             });
         });
@@ -784,9 +826,55 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             final HttpResult res = executeHttp("POST", "/api/gate?lang=it", payload.toString());
             mainHandler.post(() -> {
                 actionInFlight = false;
-                handleMutationResponse(res, "Cancello", "", gateKey);
+                handleMutationResponse(res, "Cancello", "", "", BANNER_GREEN, gateKey);
             });
         });
+    }
+
+    private String decisionYesLabel(String kind) {
+        if ("paused_chat".equals(kind)) {
+            return "S\u00CC: Riprendi";
+        }
+        if ("locked_gate".equals(kind)) {
+            return "S\u00CC: Sblocca";
+        }
+        if ("customs_warn".equals(kind)) {
+            return "S\u00CC: Ok, visto";
+        }
+        if ("waiting_human".equals(kind)) {
+            return "S\u00CC: Approva";
+        }
+        return "S\u00CC";
+    }
+
+    private String decisionNoLabel(String kind) {
+        if ("paused_chat".equals(kind)) {
+            return "NO: Resta ferma";
+        }
+        if ("locked_gate".equals(kind)) {
+            return "NO: Resta bloccato";
+        }
+        if ("customs_warn".equals(kind)) {
+            return "NO: Ferma Regia";
+        }
+        if ("waiting_human".equals(kind)) {
+            return "NO: Pausa";
+        }
+        return "NO";
+    }
+
+    private String decisionFeedbackMessage(String kind, String decision) {
+        boolean approve = "approve".equals(decision);
+        if ("customs_warn".equals(kind)) {
+            return approve ? "Confermato: avviso Dogana archiviato" : "Regia fermata per avviso Dogana";
+        }
+        if ("locked_gate".equals(kind)) {
+            return approve ? "Cancello sbloccato" : "Confermato: cancello resta bloccato";
+        }
+        if ("paused_chat".equals(kind)) {
+            return approve ? "Ripresa: chat sbloccata" : "Confermato: chat resta in pausa";
+        }
+        return approve ? "Approvato: chat attiva" : "Pausa: chat fermata";
     }
 
     private void sendDecision(
@@ -794,29 +882,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             final String chatId,
             final String entityId,
             final String gateKey,
-            final String decision,
-            final JSONObject entityObj) {
-        if ("customs_warn".equals(kind)) {
-            if ("approve".equals(decision)) {
-                selectedCardId = "customs:" + entityId;
-                JSONObject customs = entityObj != null ? entityObj.optJSONObject("customs") : null;
-                String title = customs != null ? customs.optString("title", "Dogana") : "Dogana";
-                String vText = customs != null ? customs.optString("voice", customs.optString("sub", "")) : "";
-                speakText(title, vText, true);
-                renderCurrentState(true);
-            } else {
-                JSONArray regie = entityObj != null ? entityObj.optJSONArray("regie") : null;
-                if (regie != null && regie.length() > 0) {
-                    JSONObject firstRegia = regie.optJSONObject(0);
-                    String firstChatId = firstRegia != null ? firstRegia.optString("chat_id", "") : "";
-                    if (!firstChatId.isEmpty()) {
-                        sendChatHold(firstChatId, true);
-                    }
-                }
-            }
-            return;
-        }
-
+            final int modifiedFiles,
+            final String decision) {
         if (actionInFlight) {
             return;
         }
@@ -827,6 +894,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         networkExecutor.execute(() -> {
             JSONObject payload = new JSONObject();
             try {
+                if (!kind.isEmpty()) {
+                    payload.put("kind", kind);
+                }
                 if (!chatId.isEmpty()) {
                     payload.put("chatId", chatId);
                 }
@@ -836,16 +906,18 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 if (!gateKey.isEmpty()) {
                     payload.put("gateKey", gateKey);
                 }
+                if ("customs_warn".equals(kind)) {
+                    payload.put("modifiedFiles", modifiedFiles);
+                }
                 payload.put("decision", decision);
             } catch (JSONException ignored) {
             }
             final HttpResult res = executeHttp("POST", "/api/decision?lang=it", payload.toString());
             mainHandler.post(() -> {
                 actionInFlight = false;
-                String feedback = "approve".equals(decision)
-                        ? "Decisione s\u00ec registrata."
-                        : "Decisione no registrata.";
-                handleMutationResponse(res, "Company Director", feedback, null);
+                String feedback = decisionFeedbackMessage(kind, decision);
+                int tone = "approve".equals(decision) ? BANNER_GREEN : BANNER_AMBER;
+                handleMutationResponse(res, "Company Director", feedback, feedback, tone, null);
             });
         });
     }
@@ -854,6 +926,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             HttpResult res,
             String fallbackLabel,
             String feedbackText,
+            String bannerText,
+            int bannerTone,
             String gateVoiceKey) {
         if (res.error != null) {
             lastConnectError = formatConnectError(res.error);
@@ -872,6 +946,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
         if (res.status < 200 || res.status >= 300) {
             errorMessage = "Operazione non riuscita (HTTP " + res.status + ")";
+            showActionBanner(errorMessage, BANNER_RED, true);
             speakText(fallbackLabel, errorMessage, true);
             renderCurrentState(true);
             return;
@@ -879,6 +954,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         try {
             JSONObject respJson = new JSONObject(res.body);
             JSONObject snap = respJson.optJSONObject("snapshot");
+            String resolvedBannerText = bannerText;
+            int resolvedBannerTone = bannerTone;
             if (snap != null) {
                 String snapStr = snap.toString();
                 applySnapshot(snap, snapStr);
@@ -891,8 +968,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                                 JSONObject g = gates.optJSONObject(i);
                                 if (g != null && gateVoiceKey.equals(g.optString("key"))) {
                                     boolean locked = g.optBoolean("locked", true);
+                                    String gTitle = g.optString("title", "Cancello");
+                                    resolvedBannerText = (locked ? "Cancello bloccato: " : "Cancello sbloccato: ") + gTitle;
+                                    resolvedBannerTone = locked ? BANNER_AMBER : BANNER_GREEN;
                                     speakText(
-                                            g.optString("title", "Cancello"),
+                                            gTitle,
                                             locked ? g.optString("voice_locked", "") : g.optString("voice_unlocked", ""),
                                             true);
                                     break;
@@ -900,18 +980,26 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                             }
                         }
                     }
+                    if (resolvedBannerText.isEmpty()) {
+                        boolean lockedFallback = respJson.optBoolean("locked", true);
+                        resolvedBannerText = lockedFallback ? "Cancello bloccato" : "Cancello sbloccato";
+                        resolvedBannerTone = lockedFallback ? BANNER_AMBER : BANNER_GREEN;
+                    }
                 } else if (!feedbackText.isEmpty()) {
                     speakText(fallbackLabel, feedbackText, true);
                 }
+                showActionBanner(resolvedBannerText, resolvedBannerTone, !audioOn);
                 renderCurrentState(true);
             } else {
                 if (!feedbackText.isEmpty()) {
                     speakText(fallbackLabel, feedbackText, true);
                 }
+                showActionBanner(resolvedBannerText, resolvedBannerTone, !audioOn);
                 fetchDirectorSnapshot(false);
             }
         } catch (JSONException e) {
             errorMessage = "Risposta non valida dal server";
+            showActionBanner(errorMessage, BANNER_RED, true);
             renderCurrentState(true);
         }
     }
@@ -1041,6 +1129,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 + "|" + voiceText
                 + "|" + actionInFlight
                 + "|" + errorMessage
+                + "|" + actionBannerText
+                + "|" + actionBannerTone
                 + "|" + lastSnapshotRaw;
     }
 
@@ -1123,6 +1213,14 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             topBarContainer.addView(entityStrip, entLp);
         }
 
+        if (!actionBannerText.isEmpty()) {
+            LinearLayout.LayoutParams banLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            banLp.topMargin = dp(isLandscape ? 6 : 8);
+            topBarContainer.addView(buildActionBannerView(isLandscape), banLp);
+        }
+
         View divider = new View(this);
         divider.setBackgroundColor(colorBorder());
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
@@ -1130,6 +1228,47 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 dp(1));
         divLp.topMargin = dp(isLandscape ? 6 : 8);
         topBarContainer.addView(divider, divLp);
+    }
+
+    private LinearLayout buildActionBannerView(boolean compact) {
+        int borderColor;
+        int fillColor;
+        if (actionBannerTone == BANNER_RED) {
+            borderColor = colorRed();
+            fillColor = Color.argb(48, 239, 68, 68);
+        } else if (actionBannerTone == BANNER_AMBER) {
+            borderColor = colorAmber();
+            fillColor = Color.argb(46, 245, 158, 11);
+        } else {
+            borderColor = colorGreen();
+            fillColor = Color.argb(46, 16, 185, 129);
+        }
+
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(12), dp(compact ? 6 : 8), dp(12), dp(compact ? 6 : 8));
+        strip.setBackground(roundedBox(fillColor, borderColor, 10, 1));
+
+        View dot = new View(this);
+        dot.setBackground(circleDot(borderColor));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.rightMargin = dp(8);
+        strip.addView(dot, dotLp);
+
+        TextView msgTv = new TextView(this);
+        msgTv.setText(actionBannerText);
+        msgTv.setTextColor(colorText());
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12 : 12.5f);
+        msgTv.setTypeface(Typeface.DEFAULT_BOLD);
+        strip.addView(msgTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        strip.setOnClickListener(v -> {
+            mainHandler.removeCallbacks(clearActionBannerRunnable);
+            actionBannerText = "";
+            renderCurrentState(true);
+        });
+        return strip;
     }
 
     private LinearLayout buildActionButtonsRow(boolean compact) {
@@ -1356,6 +1495,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private HorizontalScrollView buildEntitySelectorBar(JSONArray entities, boolean compact) {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFillViewport(false);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1372,7 +1512,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
-            tab.setPadding(dp(compact ? 10 : 12), dp(compact ? 6 : 9), dp(compact ? 10 : 12), dp(compact ? 6 : 9));
+            tab.setPadding(dp(compact ? 12 : 14), dp(compact ? 6 : 9), dp(compact ? 12 : 14), dp(compact ? 6 : 9));
             tab.setMinimumHeight(dp(compact ? 36 : 44));
             tab.setBackground(roundedBox(
                     active ? colorCardSelected() : colorCard(),
@@ -1385,15 +1525,23 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             nameTv.setTextColor(colorText());
             nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12 : 13);
             nameTv.setTypeface(Typeface.DEFAULT_BOLD);
-            nameTv.setSingleLine(true);
-            tab.addView(nameTv);
+            nameTv.setSingleLine(false);
+            nameTv.setMaxLines(2);
+            nameTv.setHorizontallyScrolling(false);
+            nameTv.setEllipsize(null);
+            tab.addView(nameTv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
 
             if (!tabMeta.isEmpty()) {
                 TextView metaTv = new TextView(this);
                 metaTv.setText(tabMeta);
                 metaTv.setTextColor(colorMuted());
                 metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 10 : 11);
-                metaTv.setSingleLine(true);
+                metaTv.setSingleLine(false);
+                metaTv.setMaxLines(2);
+                metaTv.setHorizontallyScrolling(false);
+                metaTv.setEllipsize(null);
                 LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1422,7 +1570,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             row.addView(tab, tabLp);
         }
 
-        scroll.addView(row);
+        scroll.addView(row, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         return scroll;
     }
 
@@ -1486,6 +1636,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 final String decChatId = top.optString("chat_id", "");
                 final String decEntityId = top.optString("entity_id", entity.optString("entity_id", ""));
                 final String decGateKey = top.optString("gate_key", "");
+                JSONObject customsObj = entity.optJSONObject("customs");
+                int fallbackModFiles = customsObj != null ? customsObj.optInt("total_modified_files", -1) : -1;
+                final int decModifiedFiles = top.has("modified_files")
+                        ? top.optInt("modified_files", fallbackModFiles)
+                        : fallbackModFiles;
 
                 TextView titleTv = new TextView(this);
                 titleTv.setText(decTitle);
@@ -1516,42 +1671,53 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
                 LinearLayout actionsRow = new LinearLayout(this);
                 actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionsRow.setBaselineAligned(false);
                 LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
                 actLp.topMargin = dp(10);
 
                 Button yesBtn = new Button(this);
-                yesBtn.setText("S\u00CC");
+                yesBtn.setText(decisionYesLabel(decKind));
                 yesBtn.setAllCaps(false);
+                yesBtn.setSingleLine(false);
+                yesBtn.setMaxLines(2);
+                yesBtn.setHorizontallyScrolling(false);
+                yesBtn.setGravity(Gravity.CENTER);
                 yesBtn.setTextColor(colorText());
-                yesBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                yesBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 13f);
                 yesBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                yesBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
                 yesBtn.setMinHeight(dp(48));
                 yesBtn.setMinimumHeight(dp(48));
                 yesBtn.setEnabled(!actionInFlight);
                 yesBtn.setBackground(roundedBox(Color.argb(56, 16, 185, 129), colorGreen(), 10, 1));
                 yesBtn.setOnClickListener(v -> {
                     vibrateMs(25);
-                    sendDecision(decKind, decChatId, decEntityId, decGateKey, "approve", entity);
+                    sendDecision(decKind, decChatId, decEntityId, decGateKey, decModifiedFiles, "approve");
                 });
-                actionsRow.addView(yesBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                actionsRow.addView(yesBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
                 Button noBtn = new Button(this);
-                noBtn.setText("NO");
+                noBtn.setText(decisionNoLabel(decKind));
                 noBtn.setAllCaps(false);
+                noBtn.setSingleLine(false);
+                noBtn.setMaxLines(2);
+                noBtn.setHorizontallyScrolling(false);
+                noBtn.setGravity(Gravity.CENTER);
                 noBtn.setTextColor(colorText());
-                noBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                noBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 13f);
                 noBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                noBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
                 noBtn.setMinHeight(dp(48));
                 noBtn.setMinimumHeight(dp(48));
                 noBtn.setEnabled(!actionInFlight);
                 noBtn.setBackground(roundedBox(Color.argb(52, 239, 68, 68), colorRed(), 10, 1));
                 noBtn.setOnClickListener(v -> {
                     vibrateMs(25);
-                    sendDecision(decKind, decChatId, decEntityId, decGateKey, "reject", entity);
+                    sendDecision(decKind, decChatId, decEntityId, decGateKey, decModifiedFiles, "reject");
                 });
-                LinearLayout.LayoutParams noLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                LinearLayout.LayoutParams noLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                 noLp.leftMargin = dp(8);
                 actionsRow.addView(noBtn, noLp);
 
