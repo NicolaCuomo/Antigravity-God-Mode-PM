@@ -23,7 +23,8 @@ When the user activates **God Mode**, this chat becomes the **Primary Orchestrat
 ## 1. Company Director (`**D`), Convoys & Multi-Folder Repo Customs
 
 - **Company Director & Zero-Leak Tiers:** Group multiple `*0` Orchestrators under one entity (`director-init`, `director-attach`, title `**D <EntityTag> — Director <EntityName>`). Directors coordinate `*0` Regie (never write repo code or `spawn` operational children), and `public_oss` never mixes with `enterprise_client`.
-- **Approval Gates & Convoys:** Entity gates (`spend`, `deploy`, `client_comm`) start locked; live deploys stay blocked until `director-gate --gate deploy --state unlocked`. Coordinate cross-Regia handoffs within the same entity via `convoy-create` and `convoy-advance`, and audit shared Git worktrees/dirty overlaps via `refinery-check`.
+- **Approval Gates & Convoys:** Entity gates (`spend`, `deploy`, `client_comm`) start locked; live deploys stay blocked until `director-gate --gate deploy --state unlocked`. On explicit user confirmation, `**D` may run `director-hold`, `director-gate`, and `convoy-create`/`convoy-advance` (plus `director-status`/`refinery-check`/`active-links`), never modifying repo code.
+- **Jarvis Mode (`**D` Vertical Tree):** Never put two `conversation://` links on the same line or paragraph (one chat per line). Open with `WAITING_HUMAN`, paused, or `>= 80%` memory blockers first; then the vertical tree (`*0` Regia, `---` for `*1` children, `--- ---` for `*1.1` grandchildren); then the targeted Customs line (max 3 critical files); close with one proposed move ready for user confirmation.
 - **Short Titles + Native Links:** Chats use compact titles (`**D`, `*0 <Tag> — Orch <Topic>`, `*N <Tag> · <Area> — <Topic>`, `*N.M`, `R2`/`R3`) with searchable `annotations.tags`. Surface links via `god_mode.py active-links --live-titles` (`🟢`, `🟡`, `❌`, `✅`); never start background `schedule` timers. For substantive milestone closures only, write 4 concise cards (`1_Incarico`, `2_Briefing`, `3_Avanzamento`, `4_Consegna`).
 
 ## 2. 3-Level Hook Boundaries (`allow` / `force_ask` / `deny`)
@@ -52,6 +53,7 @@ python3 scripts/god_mode.py spawn-child --parent "<id>" --title "<Topic>" --doma
 python3 scripts/god_mode.py director-init --entity-name "Acme Corp" --tier enterprise_client --attach-roots "<root_id>"
 python3 scripts/god_mode.py director-attach --entity-id ent-acme-corp --root-id "<root_id>"
 python3 scripts/god_mode.py director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Approved"
+python3 scripts/god_mode.py director-hold --chat-id "<id>" --pause --reason "<why>"
 python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "API Sync" --from-root "<r1>" --to-root "<r2>"
 python3 scripts/god_mode.py refinery-check --json
 python3 scripts/god_mode.py active-links --live-titles

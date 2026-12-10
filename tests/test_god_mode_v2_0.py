@@ -790,6 +790,267 @@ class GodModeV20TestSuite(unittest.TestCase):
         })
         self.assertEqual(w_app["decision"], "allow")
 
+    def test_10_v2_1_jarvis_open_children_customs_summary_and_pre_invocation(self) -> None:
+        from gm_core import adapters as gm_adapters
+        from gm_core.entity_director import build_single_entity_status, get_director_org_context
+
+        # Shared Git repo + worktree for Customs testing, plus an unrelated solo repo
+        repo_main = self.base / "jarvis_repo_main"
+        repo_wt_b = self.base / "jarvis_repo_wt_b"
+        repo_solo = self.base / "jarvis_repo_solo"
+        (repo_main / "src").mkdir(parents=True, exist_ok=True)
+        for fname in ("overlap_1.py", "overlap_2.py", "extra_a1.py", "extra_a2.py", "extra_b1.py"):
+            (repo_main / "src" / fname).write_text("X = 1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_main), "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_main), "config", "user.name", "Test Bot"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_main), "config", "user.email", "bot.local"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_main), "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_main), "commit", "-m", "init"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(repo_main), "worktree", "add", "-b", "feature/b", str(repo_wt_b)],
+            check=True,
+            capture_output=True,
+        )
+
+        (repo_solo / "src").mkdir(parents=True, exist_ok=True)
+        (repo_solo / "src" / "solo.py").write_text("S = 1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_solo), "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_solo), "config", "user.name", "Test Bot"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_solo), "config", "user.email", "bot.local"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_solo), "add", "."], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_solo), "commit", "-m", "init"], check=True, capture_output=True)
+        (repo_solo / "src" / "solo.py").write_text("S = 2\n", encoding="utf-8")
+
+        self._init_tree("j_a", "Helios Core", "orch-j-a", repo_main, "proj-j-a")
+        self._init_tree("j_b", "Store Portal", "orch-j-b", repo_wt_b, "proj-j-b")
+        self._init_tree("j_solo", "Solo App", "orch-j-solo", repo_solo, "proj-j-solo")
+
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Jarvis Org",
+            "--entity-id", "ent-jarvis",
+            "--tier", "enterprise_client",
+            "--director-chat-id", "dir-jarvis",
+            "--attach-roots", "orch-j-a", "orch-j-b",
+            "--json",
+        ])
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Solo Org",
+            "--entity-id", "ent-solo",
+            "--tier", "internal_platform",
+            "--director-chat-id", "dir-solo",
+            "--attach-roots", "orch-j-solo",
+            "--json",
+        ])
+
+        spawn_ids = iter(["child-j-ui", "gc-j-qa", "gc-j-done", "child-j-api", "child-j-arch"])
+
+        def _fake_rpc(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": next(spawn_ids)}}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_fake_rpc):
+            self.assertEqual(self._run_gm_json([
+                "spawn-child", "--parent", "orch-j-a", "--title", "Frontend UI",
+                "--domain", "frontend", "--owned-paths", str(repo_main / "src"),
+            ])[0], 0)
+            self.assertEqual(self._run_gm_json([
+                "spawn-child", "--parent", "child-j-ui", "--title", "UI QA",
+                "--domain", "qa_testing", "--owned-paths", str(repo_main / "tests"),
+            ])[0], 0)
+            self.assertEqual(self._run_gm_json([
+                "spawn-child", "--parent", "child-j-ui", "--title", "Closed QA",
+                "--domain", "qa_testing", "--owned-paths", str(repo_main / "tests_done"),
+            ])[0], 0)
+            self._run_gm_json(["done", "--chat-id", "gc-j-done", "--summary", "Completed"])
+            self.assertEqual(self._run_gm_json([
+                "spawn-child", "--parent", "orch-j-a", "--title", "Backend API",
+                "--domain", "backend", "--owned-paths", str(repo_main / "api"),
+            ])[0], 0)
+            self.assertEqual(self._run_gm_json([
+                "spawn-child", "--parent", "orch-j-a", "--title", "Archived Docs",
+                "--domain", "docs_copy", "--owned-paths", str(repo_main / "docs"),
+            ])[0], 0)
+
+        # Mark gc-j-qa WAITING_HUMAN + high memory, child-j-api PAUSED, child-j-arch ARCHIVED
+        self._run_gm_json(["alert", "--chat-id", "gc-j-qa", "--reason", "Confirm test plan", "--no-notify"])
+        self._run_gm_json(["director-hold", "--chat-id", "child-j-api", "--pause", "--reason", "Wait schema", "--json"])
+
+        def _tweak_nodes(cur: dict) -> dict:
+            nodes = cur.get("nodes") or {}
+            nodes["orch-j-a"]["memory_pct"] = 45.0
+            nodes["child-j-ui"]["memory_pct"] = 42.0
+            nodes["gc-j-qa"]["memory_pct"] = 86.0
+            nodes["child-j-api"]["memory_pct"] = 55.0
+            nodes["child-j-arch"]["status"] = "ARCHIVED"
+            return cur
+
+        reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _tweak_nodes)
+
+        # Create 2 overlapping dirty files + 3 non-overlapping dirty files across the shared worktrees
+        (repo_main / "src" / "overlap_1.py").write_text("X = 2\n", encoding="utf-8")
+        (repo_main / "src" / "overlap_2.py").write_text("X = 2\n", encoding="utf-8")
+        (repo_main / "src" / "extra_a1.py").write_text("X = 2\n", encoding="utf-8")
+        (repo_main / "src" / "extra_a2.py").write_text("X = 2\n", encoding="utf-8")
+        (repo_wt_b / "src" / "overlap_1.py").write_text("X = 3\n", encoding="utf-8")
+        (repo_wt_b / "src" / "overlap_2.py").write_text("X = 3\n", encoding="utf-8")
+        (repo_wt_b / "src" / "extra_b1.py").write_text("X = 3\n", encoding="utf-8")
+
+        self._run_gm_json([
+            "convoy-create", "--entity-id", "ent-jarvis", "--title", "Align Schema",
+            "--from-root", "orch-j-a", "--to-root", "orch-j-b", "--json",
+        ])
+
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        status_full = build_single_entity_status(reg, "ent-jarvis", include_customs=True)
+        org_ctx = get_director_org_context(reg, "dir-jarvis")
+        self.assertIsNotNone(org_ctx)
+
+        reg_a = next(r for r in org_ctx["linked_regie"] if r["root_chat_id"] == "orch-j-a")
+        kids = reg_a["open_children"]
+        # Hierarchical DFS order: child-j-ui -> gc-j-qa -> child-j-api (excludes orch-j-a, DONE, ARCHIVED)
+        self.assertEqual([k["chat_id"] for k in kids], ["child-j-ui", "gc-j-qa", "child-j-api"])
+        self.assertEqual([k["depth"] for k in kids], [1, 2, 1])
+
+        for item in kids:
+            for req_key in (
+                "chat_id", "parent_chat_id", "depth", "title", "markdown_link",
+                "role", "status", "paused", "hold_reason", "memory_pct", "compactions", "active_alert",
+            ):
+                self.assertIn(req_key, item)
+
+        self.assertFalse(kids[0]["paused"])
+        self.assertFalse(kids[0]["active_alert"])
+        self.assertEqual(kids[1]["parent_chat_id"], "child-j-ui")
+        self.assertEqual(kids[1]["status"], "WAITING_HUMAN")
+        self.assertEqual(kids[1]["memory_pct"], 86.0)
+        self.assertTrue(kids[1]["active_alert"])
+        self.assertTrue(kids[2]["paused"])
+        self.assertEqual(kids[2]["hold_reason"], "Wait schema")
+
+        cs = org_ctx["customs_summary"]
+        self.assertEqual(cs, status_full["customs_summary"])
+        self.assertEqual(cs["shared_trees_count"], 2)
+        self.assertEqual(cs["overlapping_dirty_count"], 2)
+        self.assertTrue(cs["has_conflict"])
+        self.assertEqual(len(cs["critical_files"]), 3)
+        self.assertEqual(cs["critical_files"][:2], ["src/overlap_1.py", "src/overlap_2.py"])
+
+        # Solo entity with dirty file but NO tree sharing must stay clean in customs_summary
+        solo_ctx = get_director_org_context(reg, "dir-solo")
+        self.assertEqual(solo_ctx["customs_summary"], {
+            "shared_trees_count": 0,
+            "overlapping_dirty_count": 0,
+            "has_conflict": False,
+            "critical_files": [],
+        })
+
+        # Verify Director PreInvocation vertical Jarvis format
+        pre_out = god_mode_hook.handle_pre_invocation({
+            "conversationId": "dir-jarvis",
+            "invocationNum": 1,
+            "modelName": "gemini-pro",
+        })
+        steps = pre_out.get("injectSteps") or []
+        sys_msg = ((steps[0].get("systemMessage") or {}).get("systemMessage") or "") if steps else ""
+        self.assertIn("[God Mode Company Director] Jarvis Org", sys_msg)
+        self.assertIn("Avvisi prioritari:", sys_msg)
+        self.assertIn("UI QA", sys_msg)
+        self.assertIn("WAITING_HUMAN", sys_msg)
+        self.assertIn("mem 86%", sys_msg)
+        self.assertIn("Backend API", sys_msg)
+        self.assertIn("PAUSED", sys_msg)
+        self.assertIn("- 🟢 [*0", sys_msg)
+        self.assertIn("conversation://orch-j-a)", sys_msg)
+        self.assertIn("  - --- [", sys_msg)
+        self.assertIn("conversation://child-j-ui)", sys_msg)
+        self.assertIn("    - --- --- [", sys_msg)
+        self.assertIn("conversation://gc-j-qa)", sys_msg)
+        self.assertIn("conversation://child-j-api)", sys_msg)
+        self.assertNotIn("gc-j-done", sys_msg)
+        self.assertNotIn("child-j-arch", sys_msg)
+        self.assertIn("- Dogana: 2 alberi condivisi, 2 conflitti | file critici: src/overlap_1.py, src/overlap_2.py,", sys_msg)
+        self.assertIn("Convoy `cv-", sys_msg)
+
+        for line in sys_msg.splitlines():
+            self.assertLessEqual(line.count("conversation://"), 1, f"Two conversation:// links on same line: {line}")
+
+        # Mid-turn must not re-inject tree
+        mid_out = god_mode_hook.handle_pre_invocation({
+            "conversationId": "dir-jarvis",
+            "invocationNum": 2,
+            "modelName": "gemini-pro",
+        })
+        self.assertEqual(mid_out, {})
+
+        # Solo Director without alerts/sharing must omit Avvisi prioritari and Dogana lines
+        solo_pre = god_mode_hook.handle_pre_invocation({
+            "conversationId": "dir-solo",
+            "invocationNum": 1,
+            "modelName": "gemini-pro",
+        })
+        solo_msg = ((solo_pre["injectSteps"][0]["systemMessage"] or {}).get("systemMessage") or "")
+        self.assertIn("[God Mode Company Director] Solo Org", solo_msg)
+        self.assertNotIn("Avvisi prioritari:", solo_msg)
+        self.assertNotIn("- Dogana:", solo_msg)
+
+    def test_11_v2_1_director_pre_tool_use_governance_cli_and_guards(self) -> None:
+        ws_dir = self.base / "ws_gov"
+        self._init_tree("gov", "Gov App", "orch-gov", ws_dir, "proj-gov")
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Gov Org",
+            "--entity-id", "ent-gov",
+            "--director-chat-id", "dir-gov",
+            "--attach-roots", "orch-gov",
+            "--json",
+        ])
+
+        gm_script = SCRIPTS_DIR / "god_mode.py"
+        allowed_gov_cmds = [
+            f"python3 {gm_script} director-hold --chat-id orch-gov --pause --reason 'Pause check' --json",
+            f"python3 {gm_script} director-gate --entity-id ent-gov --gate deploy --state unlocked --note 'Approved' --json",
+            f"python3 {gm_script} convoy-create --entity-id ent-gov --title 'Sync' --from-root orch-gov --to-root orch-gov --json",
+            f"python3 {gm_script} convoy-advance --convoy-id cv-test --status IN_PROGRESS --json",
+            f"python3 {gm_script} director-status --entity-id ent-gov --json",
+            f"python3 {gm_script} director-status --json 2>&1",
+            f"python3 {gm_script} refinery-check --json",
+            f"python3 {gm_script} active-links --chat-id dir-gov --json",
+        ]
+        for cmd in allowed_gov_cmds:
+            res = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "dir-gov",
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            })
+            self.assertEqual(res["decision"], "allow", f"Expected allow for Director CLI: {cmd} -> {res}")
+
+        denied_cmds = [
+            f"python3 {gm_script} spawn --state-dir {self.base / 'state_gov'}",
+            f"python3 {gm_script} spawn-child --parent orch-gov --title 'UI' --domain frontend",
+            "git commit -m 'bad'",
+            "firebase deploy --only hosting",
+            "python3 -c \"open('evil.py', 'w').write('x=1')\"",
+            "echo 'x=1' > src/evil.py",
+        ]
+        for cmd in denied_cmds:
+            res = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "dir-gov",
+                "cwd": str(ws_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            })
+            self.assertEqual(res["decision"], "deny", f"Expected deny for Director cmd: {cmd} -> {res}")
+
+        for tool_name in ("write_file", "edit_file"):
+            res_w = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "dir-gov",
+                "cwd": str(ws_dir),
+                "toolCall": {"name": tool_name, "args": {"Path": str(ws_dir / "src" / "main.py"), "Content": "x = 1"}},
+            })
+            self.assertEqual(res_w["decision"], "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

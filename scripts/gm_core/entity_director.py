@@ -177,8 +177,13 @@ def _inspect_git_dirty_files(dir_path: str) -> list[str]:
     return sorted(dirty)
 
 
-def _collect_tree_repo_profile(reg: dict, root_id: str, tree: dict) -> dict[str, Any]:
-    """Collects all normalized directories, canonical repo keys, and dirty files for one active tree."""
+def _collect_tree_repo_profile(
+    reg: dict,
+    root_id: str,
+    tree: dict,
+    inspect_dirty: bool = True,
+) -> dict[str, Any]:
+    """Collects all normalized directories, canonical repo keys, and optional dirty files for one active tree."""
     env_cfg = tree.get("environments") if isinstance(tree.get("environments"), dict) else {}
     prod_locked = env_cfg.get("prod_locked", True) is not False
     raw_prods = list(tree.get("prod_paths") or env_cfg.get("prod_paths") or [])
@@ -225,8 +230,9 @@ def _collect_tree_repo_profile(reg: dict, root_id: str, tree: dict) -> dict[str,
             repo_keys.append(rk)
 
     dirty_set: set[str] = set()
-    for wd in working_dirs:
-        dirty_set.update(_inspect_git_dirty_files(wd))
+    if inspect_dirty:
+        for wd in working_dirs:
+            dirty_set.update(_inspect_git_dirty_files(wd))
 
     entity_id = tree.get("entity_id")
     entity = ((reg.get("entities") or {}).get(entity_id) or {}) if entity_id else {}
@@ -769,6 +775,149 @@ def get_director_org_context(reg: dict, director_chat_id: str) -> dict[str, Any]
     return build_single_entity_status(reg, entity["entity_id"], include_customs=False)
 
 
+def _collect_open_children_for_regia(
+    reg: dict,
+    root_id: str,
+    active_cid: str,
+    alerts_by_cid: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Returns open non-regia descendants (*1, *1.1) ordered hierarchically under their parent."""
+    nodes = reg.get("nodes") or {}
+    children_by_parent: dict[str, list[str]] = {}
+    for cid, n in nodes.items():
+        if not isinstance(n, dict) or n.get("root_chat_id") != root_id:
+            continue
+        for k_cid in n.get("children_ids") or []:
+            if k_cid in nodes and k_cid not in children_by_parent.setdefault(cid, []):
+                children_by_parent[cid].append(k_cid)
+    for cid, n in nodes.items():
+        if not isinstance(n, dict) or n.get("root_chat_id") != root_id:
+            continue
+        pid = str(n.get("parent_chat_id") or "").strip()
+        if pid and cid not in children_by_parent.setdefault(pid, []):
+            children_by_parent[pid].append(cid)
+
+    open_children: list[dict[str, Any]] = []
+    visited: set[str] = set()
+
+    def _walk(cid: str, fallback_depth: int) -> None:
+        if cid in visited:
+            return
+        n = nodes.get(cid)
+        if not isinstance(n, dict):
+            return
+        visited.add(cid)
+        raw_depth = n.get("depth")
+        eff_depth = int(raw_depth) if raw_depth is not None else fallback_depth
+        st = str(n.get("status") or "ACTIVE")
+        role = str(n.get("role") or "")
+        if cid != active_cid and st not in ("DONE", "ARCHIVED") and role not in ("regia", "orchestrator", "director"):
+            hold_d = n.get("director_hold") if isinstance(n.get("director_hold"), dict) else {}
+            c_title = str(n.get("title") or cid[:8]).strip()
+            al = alerts_by_cid.get(cid)
+            if al:
+                active_alert: bool | str = str(al.get("reason") or al.get("code") or st).strip() or True
+            else:
+                active_alert = False
+            open_children.append({
+                "chat_id": cid,
+                "parent_chat_id": str(n.get("parent_chat_id") or ""),
+                "depth": eff_depth,
+                "title": c_title,
+                "markdown_link": f"[{c_title}](conversation://{cid})",
+                "role": role or ("nipote" if eff_depth >= 2 else "cantiere"),
+                "status": st,
+                "paused": bool(hold_d.get("paused")),
+                "hold_reason": str(hold_d.get("reason") or ""),
+                "memory_pct": n.get("memory_pct"),
+                "compactions": int(n.get("compactions") or 0),
+                "active_alert": active_alert,
+            })
+        for kid_id in children_by_parent.get(cid, []):
+            _walk(kid_id, eff_depth + 1)
+
+    if active_cid in nodes:
+        _walk(active_cid, 0)
+    if root_id and root_id != active_cid and root_id in nodes:
+        _walk(root_id, 0)
+    for cid, n in nodes.items():
+        if cid not in visited and isinstance(n, dict) and n.get("root_chat_id") == root_id:
+            _walk(cid, int(n.get("depth") or 1))
+    return open_children
+
+
+def _build_entity_customs_summary(reg: dict, regia_roots: list[str]) -> dict[str, Any]:
+    """Fast entity-scoped Repo Customs summary: runs git status only when trees actually share repos."""
+    trees = reg.get("trees") or {}
+    active_entity_roots = [
+        rid for rid in regia_roots
+        if isinstance(trees.get(rid), dict) and trees[rid].get("status") != "CLOSED"
+    ]
+    if not active_entity_roots:
+        return {
+            "shared_trees_count": 0,
+            "overlapping_dirty_count": 0,
+            "has_conflict": False,
+            "critical_files": [],
+        }
+
+    profiles: dict[str, dict[str, Any]] = {}
+    for root_id, tree in trees.items():
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            continue
+        profiles[root_id] = _collect_tree_repo_profile(reg, root_id, tree, inspect_dirty=False)
+
+    shared_peer_ids: set[str] = set()
+    shared_pairs: list[tuple[str, str]] = []
+    all_rids = sorted(profiles.keys())
+    for erid in active_entity_roots:
+        prof_a = profiles.get(erid)
+        if not prof_a:
+            continue
+        for orid in all_rids:
+            if orid == erid:
+                continue
+            shared, _ = _trees_share_repo_or_paths(prof_a, profiles[orid])
+            if shared:
+                shared_peer_ids.add(orid)
+                shared_pairs.append((erid, orid))
+
+    if not shared_pairs:
+        return {
+            "shared_trees_count": 0,
+            "overlapping_dirty_count": 0,
+            "has_conflict": False,
+            "critical_files": [],
+        }
+
+    dirty_cache: dict[str, set[str]] = {}
+    involved_ids = {erid for erid, _ in shared_pairs} | {orid for _, orid in shared_pairs}
+    for tid in involved_ids:
+        dset: set[str] = set()
+        for wd in profiles[tid]["working_dirs"]:
+            dset.update(_inspect_git_dirty_files(wd))
+        dirty_cache[tid] = dset
+
+    overlapping_set: set[str] = set()
+    all_shared_dirty: set[str] = set()
+    for erid, orid in shared_pairs:
+        da = dirty_cache.get(erid, set())
+        db = dirty_cache.get(orid, set())
+        overlapping_set.update(da & db)
+        all_shared_dirty.update(da)
+        all_shared_dirty.update(db)
+
+    overlapping_sorted = sorted(overlapping_set)
+    other_dirty_sorted = sorted(all_shared_dirty - overlapping_set)
+    critical_files = (overlapping_sorted + other_dirty_sorted)[:3]
+    return {
+        "shared_trees_count": len(shared_peer_ids),
+        "overlapping_dirty_count": len(overlapping_sorted),
+        "has_conflict": bool(overlapping_sorted),
+        "critical_files": critical_files,
+    }
+
+
 def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool = True) -> dict[str, Any]:
     storage.normalize_registry_schema(reg)
     entities = reg.get("entities") or {}
@@ -778,8 +927,9 @@ def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool 
 
     trees = reg.get("trees") or {}
     nodes = reg.get("nodes") or {}
+    regia_roots = list(entity.get("regia_roots") or [])
     linked_regie: list[dict[str, Any]] = []
-    for root_id in entity.get("regia_roots") or []:
+    for root_id in regia_roots:
         t_meta = trees.get(root_id)
         if not isinstance(t_meta, dict):
             continue
@@ -788,6 +938,19 @@ def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool 
         r_title = str(r_node.get("title") or t_meta.get("project_title") or root_id[:8]).strip()
         active_kids = tree_registry.count_active_children(reg, root_id)
         rollup = (entity.get("rollups") or {}).get(root_id) or {}
+        alerts_by_cid = {
+            a["chat_id"]: a
+            for a in tree_registry.get_active_alerts(reg, root_chat_id=root_id, include_spool=True)
+            if a.get("chat_id")
+        }
+        r_hold = r_node.get("director_hold") if isinstance(r_node.get("director_hold"), dict) else {}
+        r_al = alerts_by_cid.get(active_cid)
+        r_alert: bool | str = (
+            str(r_al.get("reason") or r_al.get("code") or r_node.get("status") or "WAITING_HUMAN").strip() or True
+            if r_al
+            else False
+        )
+        open_children = _collect_open_children_for_regia(reg, root_id, active_cid, alerts_by_cid)
         linked_regie.append({
             "root_chat_id": root_id,
             "active_regia_id": active_cid,
@@ -800,6 +963,12 @@ def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool 
             "active_children_count": active_kids,
             "rollup": rollup,
             "markdown_link": f"[{r_title}](conversation://{active_cid})",
+            "paused": bool(r_hold.get("paused")),
+            "hold_reason": str(r_hold.get("reason") or ""),
+            "memory_pct": r_node.get("memory_pct"),
+            "compactions": int(r_node.get("compactions") or 0),
+            "active_alert": r_alert,
+            "open_children": open_children,
         })
 
     all_convoys = [
@@ -811,6 +980,7 @@ def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool 
 
     dir_cid = str(entity.get("director_chat_id") or "").strip()
     dir_node = nodes.get(dir_cid) if dir_cid else None
+    customs_summary = _build_entity_customs_summary(reg, regia_roots)
     out: dict[str, Any] = {
         "entity_id": entity_id,
         "entity_name": entity.get("entity_name") or entity_id,
@@ -821,12 +991,13 @@ def build_single_entity_status(reg: dict, entity_id: str, include_customs: bool 
         "director_title": (dir_node or {}).get("title") or "",
         "gates": entity.get("gates") or {},
         "rollups": entity.get("rollups") or {},
-        "regia_roots": list(entity.get("regia_roots") or []),
+        "regia_roots": regia_roots,
         "linked_regie": linked_regie,
         "active_regie_count": sum(1 for r in linked_regie if r["status"] != "CLOSED"),
         "open_convoys": open_convoys,
         "open_convoys_count": len(open_convoys),
         "all_convoys_count": len(all_convoys),
+        "customs_summary": customs_summary,
         "entity": entity,
     }
     if include_customs:

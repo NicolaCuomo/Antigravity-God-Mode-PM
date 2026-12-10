@@ -179,7 +179,7 @@ def _is_safe_temp_target(raw_target: str) -> bool:
 
 def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
     """Checks if cmd invokes ONLY this plugin's own status bar or orchestrator scripts without shell chaining."""
-    unquoted = QUOTED_STRINGS_RX.sub(" ", cmd)
+    unquoted = HARMLESS_FD_REDIRECT_RX.sub(" ", QUOTED_STRINGS_RX.sub(" ", cmd))
     if SHELL_CHAINING_RX.search(unquoted):
         return False
     try:

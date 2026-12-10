@@ -257,6 +257,100 @@ def _format_bridge_injection(messages: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _format_jarvis_node_meta(status: str, paused: bool = False, memory_pct: object = None) -> str:
+    parts = [str(status or "ACTIVE")]
+    if paused:
+        parts.append("PAUSED")
+    if memory_pct is not None:
+        try:
+            parts.append(f"mem {int(round(float(memory_pct)))}%")
+        except (TypeError, ValueError):
+            pass
+    return ", ".join(parts)
+
+
+def _format_director_jarvis_section(d_ctx: dict, reg_lib) -> str:
+    gates_map = d_ctx.get("gates") or {}
+    gates_str = ", ".join(
+        f"{gk}={'LOCKED' if (gates_map.get(gk) or {}).get('locked') else 'UNLOCKED'}"
+        for gk in ("spend", "deploy", "client_comm")
+    )
+    d_lines = [
+        f"[God Mode Company Director] {d_ctx['entity_name']} ({d_ctx['entity_id']}, tier={d_ctx['isolation_tier']}) | Gates: {gates_str}"
+    ]
+
+    priority_alerts: list[str] = []
+
+    def _collect_priority(title: str, status: str, paused: bool, memory_pct: object, active_alert: object) -> None:
+        reasons: list[str] = []
+        if status in ("WAITING_HUMAN", "BLOCKED"):
+            reasons.append(status)
+        elif active_alert:
+            reasons.append("ALERT")
+        if paused:
+            reasons.append("PAUSED")
+        if memory_pct is not None:
+            try:
+                mp = float(memory_pct)
+                if mp >= 80:
+                    reasons.append(f"mem {int(round(mp))}%")
+            except (TypeError, ValueError):
+                pass
+        if reasons:
+            priority_alerts.append(f"{title} [{'/'.join(reasons)}]")
+
+    regie = d_ctx.get("linked_regie") or []
+    for r in regie:
+        _collect_priority(
+            str(r.get("title") or r.get("root_chat_id", "")[:8]).strip(),
+            str(r.get("node_status") or "ACTIVE"),
+            bool(r.get("paused")),
+            r.get("memory_pct"),
+            r.get("active_alert"),
+        )
+        for ch in r.get("open_children") or []:
+            _collect_priority(
+                str(ch.get("title") or ch.get("chat_id", "")[:8]).strip(),
+                str(ch.get("status") or "ACTIVE"),
+                bool(ch.get("paused")),
+                ch.get("memory_pct"),
+                ch.get("active_alert"),
+            )
+
+    if priority_alerts:
+        d_lines.append(f"Avvisi prioritari: {', '.join(priority_alerts)}")
+
+    for r in regie:
+        r_status = str(r.get("node_status") or "ACTIVE")
+        r_em = reg_lib.status_emoji(r_status)
+        r_meta = _format_jarvis_node_meta(r_status, bool(r.get("paused")), r.get("memory_pct"))
+        d_lines.append(f"- {r_em} {r['markdown_link']} ({r_meta})")
+        for ch in r.get("open_children") or []:
+            c_depth = int(ch.get("depth") or 1)
+            prefix = "    - --- ---" if c_depth >= 2 else "  - ---"
+            c_meta = _format_jarvis_node_meta(
+                str(ch.get("status") or "ACTIVE"),
+                bool(ch.get("paused")),
+                ch.get("memory_pct"),
+            )
+            d_lines.append(f"{prefix} {ch['markdown_link']} ({c_meta})")
+
+    cs = d_ctx.get("customs_summary") or {}
+    if int(cs.get("shared_trees_count") or 0) > 0 or cs.get("has_conflict"):
+        s_cnt = int(cs.get("shared_trees_count") or 0)
+        ov_cnt = int(cs.get("overlapping_dirty_count") or 0)
+        crit_files = [str(f) for f in (cs.get("critical_files") or [])[:3] if str(f).strip()]
+        c_part = f", {ov_cnt} conflitti" if ov_cnt > 0 else ""
+        f_part = f" | file critici: {', '.join(crit_files)}" if crit_files else ""
+        d_lines.append(f"- Dogana: {s_cnt} alberi condivisi{c_part}{f_part}")
+
+    for cv in d_ctx.get("open_convoys") or []:
+        d_lines.append(
+            f"- 🟢 Convoy `{cv['convoy_id']}` [{cv['status']}] {cv['from_root_id']} -> {cv['to_root_id']}: {cv['title']}"
+        )
+    return "\n".join(d_lines)
+
+
 
 def handle_session_start(payload: dict) -> dict:
     chat_id = str(payload.get("conversationId") or "").strip()
@@ -486,24 +580,7 @@ def handle_pre_invocation(payload: dict) -> dict:
                 from gm_core.entity_director import get_director_org_context
                 d_ctx = get_director_org_context(reg, chat_id)
                 if d_ctx:
-                    gates_map = d_ctx.get("gates") or {}
-                    gates_str = ", ".join(
-                        f"{gk}={'LOCKED' if (gates_map.get(gk) or {}).get('locked') else 'UNLOCKED'}"
-                        for gk in ("spend", "deploy", "client_comm")
-                    )
-                    d_lines = [
-                        f"[God Mode Company Director] {d_ctx['entity_name']} ({d_ctx['entity_id']}, tier={d_ctx['isolation_tier']}) | Gates: {gates_str}"
-                    ]
-                    for r in d_ctx.get("linked_regie") or []:
-                        r_em = reg_lib.status_emoji(r.get("node_status") or "ACTIVE")
-                        d_lines.append(
-                            f"- {r_em} {r['markdown_link']} (active children={r['active_children_count']})"
-                        )
-                    for cv in d_ctx.get("open_convoys") or []:
-                        d_lines.append(
-                            f"- 🟢 Convoy `{cv['convoy_id']}` [{cv['status']}] {cv['from_root_id']} -> {cv['to_root_id']}: {cv['title']}"
-                        )
-                    sections.append("\n".join(d_lines))
+                    sections.append(_format_director_jarvis_section(d_ctx, reg_lib))
             except Exception:
                 pass
     else:
@@ -787,12 +864,23 @@ def handle_pre_tool_use(payload: dict) -> dict:
                             "mutative Git or deploy commands directly."
                         ),
                     }
-                for target_p in hs._extract_extended_prod_targets(cmd, cmd_cwd, ws_path=ws_path):
+                if hs.INLINE_SCRIPT_EXEC_RX.search(cmd):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            "God Mode Company Director guard: inline script mutation/execution is forbidden in Director chats."
+                        ),
+                    }
+                eff_dir_cwd = cmd_cwd or ws_path or os.getcwd()
+                for target_p in hs._extract_extended_prod_targets(cmd, eff_dir_cwd, ws_path=ws_path):
+                    in_repo_cwd = hs._is_under_dir(target_p, eff_dir_cwd) or (
+                        bool(ws_path) and hs._is_under_dir(target_p, ws_path)
+                    )
                     if (
                         hs._is_under_dir(target_p, artifact_dir)
                         or hs._is_under_dir(target_p, own_brain)
                         or hs._is_under_dir(target_p, reg_lib.RUNTIME_DIR)
-                        or hs._is_safe_temp_target(target_p)
+                        or (not in_repo_cwd and hs._is_safe_temp_target(target_p))
                     ):
                         continue
                     return {
