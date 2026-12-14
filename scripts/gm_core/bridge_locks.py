@@ -55,6 +55,7 @@ def write_bridge_message(
     hop_count: int = 0,
     deploy_env: str | None = None,
     ports_manifest: str | dict | list | None = None,
+    deploy_order: str | dict | list | None = None,
 ) -> dict:
     """Writes a cross-project disk bridge message with hop_count circuit breaker and sandbox-safe temp spool fallback."""
     if int(hop_count) > cfg.MAX_ROUTING_HOPS:
@@ -103,6 +104,9 @@ def write_bridge_message(
     norm_pm = _normalize_ports_manifest(ports_manifest)
     if norm_pm is not None:
         payload["ports_manifest"] = norm_pm
+    norm_do = _normalize_ports_manifest(deploy_order)
+    if norm_do is not None:
+        payload["deploy_order"] = norm_do
     json_path = os.path.join(inbox_dir, f"{msg_id}.json")
     try:
         storage.write_json_atomic(json_path, payload)
@@ -194,6 +198,10 @@ def _render_bridge_markdown(payload: dict) -> str:
     ]
     if payload.get("deploy_env"):
         lines.append(f"- Deploy env: `{payload['deploy_env']}`")
+    if payload.get("deploy_order") is not None:
+        do_val = payload["deploy_order"]
+        do_txt = json.dumps(do_val, ensure_ascii=False) if isinstance(do_val, (dict, list)) else str(do_val)
+        lines.append(f"- Deploy order: `{do_txt}`")
     if payload.get("ports_manifest") is not None:
         pm = payload["ports_manifest"]
         pm_txt = json.dumps(pm, ensure_ascii=False) if isinstance(pm, (dict, list)) else str(pm)

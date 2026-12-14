@@ -101,18 +101,184 @@ GREY_CHILD_CMD_RX = re.compile(
     r"|yarn\s+(?:add|install|remove|dlx)"
     r"|pip3?\s+install|uv\s+(?:pip|run|tool)"
     r"|brew\s+(?:install|upgrade|uninstall)|cargo\s+install"
-    r"|curl|wget|docker|kubectl|sudo|xargs|eval|chmod|chown|ln|rsync"
+    r"|curl|wget|kubectl|sudo|xargs|eval|chmod|chown|ln|rsync"
     r")\b",
     re.IGNORECASE,
 )
 SAFE_SEGMENT_READONLY_VERBS = frozenset({
-    "ls", "cat", "head", "tail", "wc", "pwd", "which", "echo", "printf", "grep", "rg", "find", "stat", "pytest",
+    "ls", "cat", "head", "tail", "wc", "pwd", "which", "echo", "printf",
+    "grep", "rg", "egrep", "fgrep", "find", "stat", "pytest",
+})
+PURE_INSPECTION_TEXT_VERBS = frozenset({
+    "grep", "rg", "egrep", "fgrep", "cat", "head", "tail", "echo", "printf",
+    "wc", "ls", "stat", "pwd", "which", "true", "false",
+})
+DESCRIPTIVE_TEXT_FLAGS = frozenset({
+    "-m", "--message", "--notes", "--brief", "--summary",
+    "--task", "--nota", "--reason", "--step-note", "--note",
+})
+PROD_GIT_BRANCHES = frozenset({"main", "master", "prod", "production"})
+HIGH_CONFLICT_SHARED_ENTRYPOINTS = frozenset({
+    "main.py",
+    "app.tsx",
+    "layout.tsx",
+    "rbac_modules.json",
+    "firebase.json",
+    "firestore.rules",
+    "apphosting.yaml",
 })
 
 _REG_LIB = None
 _COMPUTE_METRICS = None
 
 
+def _scan_dollar_paren(s: str, start_idx: int) -> tuple[str, int]:
+    """Scans inside $( ... ) starting right after '$(', respecting nested quotes and subshells."""
+    n = len(s)
+    i = start_idx
+    depth = 1
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and s[i] != "'":
+                i += 1
+            i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                c2 = s[i]
+                if c2 == "\\":
+                    i += 2
+                    continue
+                if c2 == '"':
+                    i += 1
+                    break
+                if c2 == "$" and i + 1 < n and s[i + 1] == "(":
+                    _, i = _scan_dollar_paren(s, i + 2)
+                    continue
+                i += 1
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "(":
+            _, i = _scan_dollar_paren(s, i + 2)
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return s[start_idx:i], i + 1
+        i += 1
+    return s[start_idx:], n
+
+
+def _scan_backticks(s: str, start_idx: int) -> tuple[str, int]:
+    """Scans inside `...` starting right after opening backtick."""
+    n = len(s)
+    i = start_idx
+    buf: list[str] = []
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] in ("`", "\\", "$", '"'):
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if ch == "`":
+            return "".join(buf), i + 1
+        buf.append(ch)
+        i += 1
+    return "".join(buf), n
+
+
+def extract_command_substitutions(cmd: str, max_depth: int = 4) -> list[str]:
+    """
+    Recursively extracts all $(...) and `...` command substitutions that bash/zsh
+    expands (both unquoted and inside double quotes "...", NEVER inside single quotes '...').
+    """
+    s = str(cmd or "")
+    if not s or max_depth <= 0 or ("$(" not in s and "`" not in s):
+        return []
+    found: list[str] = []
+    n = len(s)
+    i = 0
+    in_double = False
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            i += 1
+            while i < n and s[i] != "'":
+                i += 1
+            i += 1
+            continue
+        if ch == '"':
+            in_double = not in_double
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "(":
+            inner, next_i = _scan_dollar_paren(s, i + 2)
+            clean_inner = inner.strip()
+            if clean_inner:
+                found.append(clean_inner)
+                found.extend(extract_command_substitutions(clean_inner, max_depth=max_depth - 1))
+            i = next_i
+            continue
+        if ch == "`":
+            inner, next_i = _scan_backticks(s, i + 1)
+            clean_inner = inner.strip()
+            if clean_inner:
+                found.append(clean_inner)
+                found.extend(extract_command_substitutions(clean_inner, max_depth=max_depth - 1))
+            i = next_i
+            continue
+        i += 1
+    return found
+
+
+def _collapse_line_continuations(cmd: str) -> str:
+    """Collapses backslash-newline continuations outside single quotes into spaces."""
+    s = str(cmd or "")
+    if "\\\n" not in s and "\\\r\n" not in s:
+        return s
+    out: list[str] = []
+    n = len(s)
+    i = 0
+    in_single = False
+    while i < n:
+        ch = s[i]
+        if ch == "'" and not in_single:
+            in_single = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'" and in_single:
+            in_single = False
+            out.append(ch)
+            i += 1
+            continue
+        if not in_single and ch == "\\":
+            if i + 1 < n and s[i + 1] == "\n":
+                out.append(" ")
+                i += 2
+                continue
+            if i + 2 < n and s[i + 1] == "\r" and s[i + 2] == "\n":
+                out.append(" ")
+                i += 3
+                continue
+            if i + 1 < n:
+                out.append(ch)
+                out.append(s[i + 1])
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _strip_quoted_args(cmd: str) -> str:
@@ -120,10 +286,14 @@ def _strip_quoted_args(cmd: str) -> str:
     return QUOTED_STRINGS_RX.sub("__Q__", str(cmd or ""))
 
 
-
 def _matches_commit_or_deploy(rx: re.Pattern, cmd: str) -> bool:
-    """Matches git commit/push or deploy commands ignoring text inside quoted CLI arguments."""
-    return bool(rx.search(_strip_quoted_args(cmd)))
+    """Matches git commit/push or deploy commands ignoring literal quotes while inspecting $() / backticks."""
+    if rx.search(_strip_quoted_args(cmd)):
+        return True
+    for sub in extract_command_substitutions(cmd):
+        if rx.search(_strip_quoted_args(sub)):
+            return True
+    return False
 
 
 
@@ -209,6 +379,7 @@ def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
     allowed_scripts = {
         os.path.realpath(str(SCRIPT_DIR / "update_status_bar.py")),
         os.path.realpath(str(SCRIPT_DIR / "god_mode.py")),
+        os.path.realpath(str(SCRIPT_DIR / "reality_census_local.py")),
         os.path.realpath(os.path.expanduser("~/.gemini/config/skills/vibe-coding-guardian/scripts/update_status_bar.py")),
     }
     if script_real not in allowed_scripts:
@@ -321,11 +492,26 @@ def _check_regia_commit_gate(reg: dict, node: dict, cmd: str) -> dict | None:
     return None
 
 
-_DEPLOY_SCRIPT_NAME_RX = re.compile(r"^deploy(?:[._-].*)?\.(?:sh|bash|zsh|py)$", re.IGNORECASE)
+_DEPLOY_SHELL_SCRIPT_RX = re.compile(r"^.*(?:deploy|release|publish).*\.(?:sh|bash|zsh)$", re.IGNORECASE)
+_DEPLOY_PY_SCRIPT_RX = re.compile(r"^deploy(?:[._-].*)?\.py$", re.IGNORECASE)
+_DEPLOY_SCRIPT_NAME_RX = re.compile(
+    r"^(?:.*(?:deploy|release|publish).*\.(?:sh|bash|zsh)|deploy(?:[._-].*)?\.py)$",
+    re.IGNORECASE,
+)
+_INLINE_EXEC_PRIMITIVE_RX = re.compile(
+    r"\b(?:subprocess|os\.system|os\.popen|os\.exec\w*|Popen|check_call|check_output|execSync|execFileSync|execFile|spawnSync|spawn|child_process)\b"
+)
+_INLINE_DEPLOY_TOOL_RX = re.compile(
+    r"(?:\b(?:firebase(?:-tools)?|gcloud|terraform|wrangler|vercel|netlify(?:-cli)?)\b"
+    r"|\bdocker\b[^;\n]*\bpush\b"
+    r"|[A-Za-z0-9_./-]*(?:deploy|release|publish)[A-Za-z0-9_.-]*\.(?:sh|bash|zsh)"
+    r"|\bdeploy(?:[._-][A-Za-z0-9_.-]+)?\.py\b)",
+    re.IGNORECASE,
+)
 
 
-def _fast_git_common_root(path: str | None) -> str:
-    """Lockless, subprocess-free Git common repo root resolver (<0.2 ms)."""
+def _find_git_root_strict(path: str | None) -> str:
+    """Lockless Git common repo root resolver; returns '' if path is NOT inside any Git repository."""
     raw = str(path or "").strip()
     if not raw:
         return ""
@@ -371,6 +557,27 @@ def _fast_git_common_root(path: str | None) -> str:
         if parent == walk:
             break
         walk = parent
+    return ""
+
+
+def _fast_git_common_root(path: str | None) -> str:
+    """Lockless, subprocess-free Git common repo root resolver (<0.2 ms), falling back to resolved dir."""
+    strict = _find_git_root_strict(path)
+    if strict:
+        return strict
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    try:
+        real_p = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
+    except OSError:
+        return ""
+    cur = real_p if os.path.isdir(real_p) else os.path.dirname(real_p)
+    while cur and not os.path.isdir(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
     return cur
 
 
@@ -438,7 +645,7 @@ def extract_cloud_targets_from_dir(dir_path: str | None, *, stop_at: str | None 
     if not cur or not os.path.isdir(cur):
         return []
 
-    git_root = _fast_git_common_root(cur)
+    git_root = _find_git_root_strict(cur)
     stop_norm = ""
     if stop_at:
         try:
@@ -449,7 +656,7 @@ def extract_cloud_targets_from_dir(dir_path: str | None, *, stop_at: str | None 
     found: list[str] = []
     seen: set[str] = set()
     walk = cur
-    for depth in range(5):
+    for depth in range(16):
         for t in _extract_cloud_targets_single_dir(walk):
             if t not in seen:
                 seen.add(t)
@@ -467,30 +674,350 @@ def extract_cloud_targets_from_dir(dir_path: str | None, *, stop_at: str | None 
     return found
 
 
+_GCLOUD_VALUE_FLAGS = frozenset({
+    "--project", "--account", "--billing-project", "--configuration",
+    "--flags-file", "--flatten", "--format", "--filter",
+    "--impersonate-service-account", "--log-http", "--trace-token",
+    "--universe-domain", "--verbosity", "--region", "--zone", "--location",
+})
+_FIREBASE_VALUE_FLAGS = frozenset({
+    "-P", "--project", "--project-dir", "--config", "-c", "--token", "--only", "--except", "-m", "--message",
+})
+_PKG_MGR_VALUE_FLAGS = frozenset({
+    "--prefix", "-C", "--dir", "--cwd", "--workspace", "-w", "--filter",
+})
+_FIREBASE_MUTATING_SUBCMDS = frozenset({
+    "deploy",
+    "hosting:channel:deploy",
+    "hosting:clone",
+    "hosting:disable",
+    "apphosting:backends:create",
+    "apphosting:backends:delete",
+    "apphosting:rollouts:create",
+    "apphosting:secrets:set",
+    "apphosting:secrets:destroy",
+    "functions:delete",
+    "functions:secrets:set",
+    "functions:secrets:destroy",
+    "functions:config:set",
+    "functions:config:unset",
+    "firestore:delete",
+})
+_VERCEL_NON_DEPLOY_SUBCMDS = frozenset({
+    "dev", "build", "pull", "env", "ls", "list", "inspect", "logs",
+    "whoami", "teams", "switch", "login", "logout", "link", "init",
+    "certs", "dns", "domains", "secrets", "alias", "rm", "remove", "bisect", "help",
+})
+
+
+def _normalize_cli_binary_name(raw_tok: str) -> str:
+    base = os.path.basename(str(raw_tok or "").replace("\\", "/")).lower()
+    if "@" in base and not base.startswith("@"):
+        base = base.split("@", 1)[0]
+    if base == "firebase-tools":
+        return "firebase"
+    if base == "netlify-cli":
+        return "netlify"
+    return base
+
+
+def _resolve_dir_token(raw_dir: str, base_cwd: str) -> str:
+    clean = str(raw_dir or "").strip().strip("'\"")
+    if not clean or clean.startswith("$") or clean == "-":
+        return base_cwd
+    exp = os.path.expanduser(clean)
+    try:
+        if os.path.isabs(exp):
+            return os.path.normpath(os.path.realpath(exp))
+        if base_cwd:
+            return os.path.normpath(os.path.realpath(os.path.join(base_cwd, exp)))
+        return os.path.normpath(os.path.realpath(exp))
+    except OSError:
+        return base_cwd
+
+
+def _extract_segment_dir_override(raw_seg: list[str], cur_cwd: str) -> str:
+    """Extracts per-command directory overrides (git -C, npm --prefix, --project-dir, terraform -chdir, etc.)."""
+    eff = cur_cwd
+    i = 0
+    while i < len(raw_seg):
+        tok = raw_seg[i]
+        low = tok.lower()
+        if low in ("--prefix", "--project-dir", "--cwd", "--dir", "--work-tree", "--directory") and i + 1 < len(raw_seg):
+            eff = _resolve_dir_token(raw_seg[i + 1], eff)
+            i += 2
+            continue
+        for pfx in ("--prefix=", "--project-dir=", "--cwd=", "--dir=", "--work-tree=", "--directory=", "-chdir=", "--chdir="):
+            if low.startswith(pfx):
+                eff = _resolve_dir_token(tok.split("=", 1)[1], eff)
+                break
+        else:
+            if tok == "-C" and i + 1 < len(raw_seg):
+                # Applies to git -C, pnpm -C, make -C, tar -C
+                eff = _resolve_dir_token(raw_seg[i + 1], eff)
+                i += 2
+                continue
+            if low == "--config" and i + 1 < len(raw_seg):
+                cfg_p = _resolve_dir_token(raw_seg[i + 1], eff)
+                if cfg_p and os.path.splitext(cfg_p)[1].lower() == ".json":
+                    eff = os.path.dirname(cfg_p)
+                i += 2
+                continue
+            if low.startswith("--config="):
+                cfg_p = _resolve_dir_token(tok.split("=", 1)[1], eff)
+                if cfg_p and os.path.splitext(cfg_p)[1].lower() == ".json":
+                    eff = os.path.dirname(cfg_p)
+        i += 1
+    return eff
+
+
 def _strip_wrapper_tokens(seg: list[str]) -> list[str]:
-    """Strips leading env assignments and transparent command wrappers (env, command, nohup, time, npx, bunx)."""
+    """Strips leading env assignments and transparent command wrappers (env, sudo, nohup, time, npx, pnpx, yarn/pnpm dlx)."""
     idx = 0
     while idx < len(seg):
         tok = seg[idx]
         if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
             idx += 1
             continue
-        base = os.path.basename(tok.replace("\\", "/")).lower()
-        if base in ("env", "command", "nohup", "time"):
+        base = _normalize_cli_binary_name(tok)
+        if base in ("env", "command", "nohup", "time", "nice"):
             idx += 1
-            while idx < len(seg) and seg[idx].startswith("-"):
-                idx += 1
-            continue
-        if base in ("npx", "bunx"):
-            idx += 1
-            while idx < len(seg) and seg[idx].startswith("-"):
-                if seg[idx] in ("-p", "--package") and idx + 1 < len(seg):
+            while idx < len(seg) and (
+                seg[idx].startswith("-")
+                or ("=" in seg[idx] and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[idx]))
+            ):
+                if base == "nice" and seg[idx] == "-n" and idx + 1 < len(seg):
                     idx += 2
                     continue
                 idx += 1
             continue
+        if base == "sudo":
+            idx += 1
+            while idx < len(seg) and seg[idx].startswith("-"):
+                if seg[idx] in ("-u", "-g", "-C", "-D", "-R", "-h", "-p") and idx + 1 < len(seg):
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+        if base in ("npx", "pnpx", "bunx"):
+            idx += 1
+            while idx < len(seg) and seg[idx].startswith("-"):
+                if seg[idx] in ("-p", "--package", "--prefix", "-c") and idx + 1 < len(seg):
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+        if base == "npm":
+            j = idx + 1
+            while j < len(seg) and seg[j].startswith("-"):
+                if seg[j] in _PKG_MGR_VALUE_FLAGS and j + 1 < len(seg):
+                    j += 2
+                    continue
+                j += 1
+            if j < len(seg) and seg[j].lower() == "exec":
+                j += 1
+                while j < len(seg) and seg[j].startswith("-"):
+                    if seg[j] == "--":
+                        j += 1
+                        break
+                    if seg[j] in ("-p", "--package") and j + 1 < len(seg):
+                        j += 2
+                        continue
+                    j += 1
+                idx = j
+                continue
+        if base in ("yarn", "pnpm"):
+            j = idx + 1
+            while j < len(seg) and seg[j].startswith("-"):
+                if seg[j] in _PKG_MGR_VALUE_FLAGS and j + 1 < len(seg):
+                    j += 2
+                    continue
+                j += 1
+            if j < len(seg):
+                sub_low = seg[j].lower()
+                if sub_low in ("dlx", "exec"):
+                    j += 1
+                    while j < len(seg) and seg[j].startswith("-"):
+                        if seg[j] == "--":
+                            j += 1
+                            break
+                        if seg[j] in ("-p", "--package") and j + 1 < len(seg):
+                            j += 2
+                            continue
+                        j += 1
+                    idx = j
+                    continue
+                sub_norm = _normalize_cli_binary_name(seg[j])
+                if sub_norm in ("firebase", "gcloud", "wrangler", "vercel", "netlify", "terraform", "docker") or _DEPLOY_SCRIPT_NAME_RX.match(sub_norm):
+                    idx = j
+                    continue
         break
     return seg[idx:]
+
+
+def _strip_descriptive_flag_values(seg: list[str]) -> list[str]:
+    """Removes descriptive text flag values (-m, --notes, --summary, --brief, etc.) after $() was already extracted."""
+    if not seg:
+        return []
+    verb = _normalize_cli_binary_name(seg[0])
+    is_git = verb == "git"
+    git_sub = ""
+    if is_git:
+        k = 1
+        while k < len(seg):
+            if seg[k] in ("-C", "-c", "--git-dir", "--work-tree") and k + 1 < len(seg):
+                k += 2
+                continue
+            if seg[k].startswith("-"):
+                k += 1
+                continue
+            git_sub = seg[k].lower()
+            break
+
+    out: list[str] = [seg[0]]
+    i = 1
+    while i < len(seg):
+        tok = seg[i]
+        low = tok.lower()
+        if low in DESCRIPTIVE_TEXT_FLAGS:
+            i += 2 if (i + 1 < len(seg)) else 1
+            continue
+        if any(low.startswith(f + "=") for f in DESCRIPTIVE_TEXT_FLAGS if f.startswith("--")):
+            i += 1
+            continue
+        if is_git and git_sub in ("commit", "tag", "merge") and tok.startswith("-") and not tok.startswith("--"):
+            # Handle -am "msg", -sam "msg", or -m"msg"
+            chars = tok[1:]
+            if "m" in chars:
+                m_pos = chars.index("m")
+                prefix_flags = chars[:m_pos]
+                inline_msg = chars[m_pos + 1:]
+                if prefix_flags:
+                    out.append("-" + prefix_flags)
+                if inline_msg:
+                    i += 1
+                else:
+                    i += 2 if (i + 1 < len(seg)) else 1
+                continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _extract_git_subcommand_and_args(seg: list[str], cur_cwd: str = "") -> tuple[str, list[str], str]:
+    """Parses a 'git' token list into (subcommand, subcmd_args, effective_git_dir)."""
+    eff_dir = cur_cwd
+    i = 1
+    while i < len(seg):
+        tok = seg[i]
+        if tok == "-C" and i + 1 < len(seg):
+            eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
+            i += 2
+            continue
+        if tok in ("-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(seg):
+            if tok == "--work-tree":
+                eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
+            i += 2
+            continue
+        if tok.startswith("--work-tree="):
+            eff_dir = _resolve_dir_token(tok.split("=", 1)[1], eff_dir)
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok.lower(), seg[i + 1:], eff_dir
+    return "", [], eff_dir
+
+
+def _is_shell_syntax_check(verb: str, rest: list[str]) -> bool:
+    """Returns True for syntax-only checks like 'bash -n script.sh', 'sh -n', 'zsh -n'."""
+    if verb not in ("bash", "sh", "zsh"):
+        return False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--":
+            break
+        if tok in ("-n", "--noexec"):
+            return True
+        if tok == "-o" and i + 1 < len(rest):
+            if rest[i + 1].lower() == "noexec":
+                return True
+            i += 2
+            continue
+        if tok.startswith("-") and not tok.startswith("--"):
+            # Combined short flags such as -vn or -xn
+            flags_only = tok[1:]
+            if "c" in flags_only:
+                return "n" in flags_only
+            if "n" in flags_only:
+                return True
+            i += 1
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        break
+    return False
+
+
+def _is_non_mutating_inspection_segment(seg: list[str]) -> bool:
+    """Returns True when a segment is pure text inspection, git read-only, syntax-check, or --dry-run/--help."""
+    if not seg:
+        return True
+    verb = _normalize_cli_binary_name(seg[0])
+    rest = seg[1:]
+
+    if _is_shell_syntax_check(verb, rest):
+        return True
+
+    # Never exempt inline code execution (-c / -e) via trailing --dry-run/--help argv tricks
+    if verb in ("bash", "sh", "zsh") and "-c" in rest:
+        return False
+    if (verb in ("python", "python3") or verb.startswith("python3.")) and "-c" in rest:
+        return False
+    if verb in ("node", "nodejs", "bun") and any(f in rest for f in ("-e", "--eval", "-p", "--print")):
+        return False
+
+    clean = _strip_descriptive_flag_values(seg)
+    clean_rest = clean[1:]
+    if any(t in ("--dry-run", "--help", "-h", "-help") for t in clean_rest):
+        return True
+
+    if verb in PURE_INSPECTION_TEXT_VERBS:
+        return True
+
+    if verb in ("update_status_bar.py", "pre_deploy_check.py", "reality_census_local.py", "security_audit.py"):
+        return True
+
+    if verb == "git":
+        git_sub, _, _ = _extract_git_subcommand_and_args(clean)
+        if git_sub in ("diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse", "describe", "shortlog"):
+            return True
+
+    if verb in ("python", "python3") or verb.startswith("python3."):
+        idx = 0
+        while idx < len(clean_rest) and clean_rest[idx].startswith("-"):
+            if clean_rest[idx] == "-m" and idx + 1 < len(clean_rest):
+                mod = clean_rest[idx + 1].lower()
+                if mod in ("unittest", "pytest", "py_compile"):
+                    return True
+                return False
+            idx += 1
+        if idx < len(clean_rest):
+            s_base = os.path.basename(clean_rest[idx].replace("\\", "/")).lower()
+            if s_base in ("update_status_bar.py", "pre_deploy_check.py", "reality_census_local.py", "security_audit.py"):
+                return True
+            if s_base == "god_mode.py":
+                rem = clean_rest[idx + 1:]
+                sub = next((t.lower() for t in rem if not t.startswith("-")), "")
+                if sub != "promote":
+                    return True
+                if "--apply" not in rem:
+                    return True
+
+    return False
 
 
 def _extract_project_flags_from_tokens(tokens: list[str], allow_short_p: bool = False) -> list[str]:
@@ -519,173 +1046,763 @@ def _extract_project_flags_from_tokens(tokens: list[str], allow_short_p: bool = 
     return out
 
 
-def detect_deploy_command(cmd: str, _depth: int = 0) -> dict | None:
-    """Detects cloud deploys, deploy wrapper scripts/npm scripts, and god_mode.py promote --apply."""
-    if not cmd or _depth > 2:
+def _extract_positional_args(tokens: list[str], value_flags: frozenset[str]) -> list[str]:
+    pos: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            pos.extend(tokens[i + 1:])
+            break
+        if tok in value_flags and i + 1 < len(tokens):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        pos.append(tok)
+        i += 1
+    return pos
+
+
+def _match_gcloud_mutating(rest: list[str]) -> str | None:
+    """Returns deploy/mutating kind for gcloud commands, or None for read-only list/describe/logging."""
+    pos = [t.lower() for t in _extract_positional_args(rest, _GCLOUD_VALUE_FLAGS)]
+    if pos and pos[0] in ("alpha", "beta"):
+        pos = pos[1:]
+    if not pos:
         return None
+    g = tuple(pos)
+    if g[:2] == ("logging", "read"):
+        return None
+    if any(w in ("add-iam-policy-binding", "remove-iam-policy-binding", "set-iam-policy") for w in g[:4]):
+        return "gcloud_iam_mutate"
+    if g[:2] == ("builds", "submit"):
+        return "gcloud_builds_submit"
+    if g[:2] == ("run", "deploy"):
+        return "gcloud_run_deploy"
+    if g[:3] in (
+        ("run", "services", "update"),
+        ("run", "services", "update-traffic"),
+        ("run", "services", "replace"),
+        ("run", "services", "delete"),
+    ):
+        return "gcloud_run_services_mutate"
+    if g[:3] in (
+        ("run", "jobs", "create"),
+        ("run", "jobs", "update"),
+        ("run", "jobs", "delete"),
+        ("run", "jobs", "execute"),
+    ):
+        return f"gcloud_run_jobs_{g[2]}"
+    if g[:2] in (("functions", "deploy"), ("functions", "delete")):
+        return f"gcloud_functions_{g[1]}"
+    if g[:3] in (
+        ("scheduler", "jobs", "create"),
+        ("scheduler", "jobs", "update"),
+        ("scheduler", "jobs", "delete"),
+        ("scheduler", "jobs", "pause"),
+        ("scheduler", "jobs", "resume"),
+        ("scheduler", "jobs", "run"),
+    ):
+        return f"gcloud_scheduler_jobs_{g[2]}"
+    if g[:2] in (("secrets", "create"), ("secrets", "delete")):
+        return f"gcloud_secrets_{g[1]}"
+    if g[:3] in (
+        ("secrets", "versions", "add"),
+        ("secrets", "versions", "destroy"),
+        ("secrets", "versions", "disable"),
+        ("secrets", "versions", "enable"),
+    ):
+        return f"gcloud_secrets_versions_{g[2]}"
+    if g[:2] == ("app", "deploy"):
+        return "gcloud_app_deploy"
+    return None
+
+
+def _detect_inline_code_deploy(code: str) -> dict | None:
+    """Detects python -c / node -e one-liners invoking subprocess/os.system/execSync/spawn on deploy tools."""
+    txt = str(code or "").strip()
+    if not txt:
+        return None
+    if not _INLINE_EXEC_PRIMITIVE_RX.search(txt):
+        return None
+    if not _INLINE_DEPLOY_TOOL_RX.search(txt):
+        return None
+    proj_args: list[str] = []
+    for m in re.finditer(r"(?:--project(?:\s+|=)|-P\s+)['\"]?([A-Za-z0-9_:-]+)['\"]?", txt):
+        val = m.group(1).strip().lower()
+        if val and val not in proj_args:
+            proj_args.append(val)
+    return {
+        "kind": "inline_code_deploy",
+        "is_cloud_deploy": True,
+        "project_args": proj_args,
+    }
+
+
+def _refine_script_effective_dir(script_tok: str, seg_cwd: str) -> str:
+    resolved_script = _resolve_target_token(script_tok, seg_cwd)
+    if not resolved_script:
+        return seg_cwd
+    script_dir = os.path.dirname(resolved_script)
+    script_git = _find_git_root_strict(script_dir)
+    cwd_git = _find_git_root_strict(seg_cwd)
+    if script_git and script_git != cwd_git:
+        return script_dir
+    return seg_cwd or script_dir
+
+
+def _is_local_staging_promote_target(
+    target_dir: str,
+    raw_target: str,
+    prod_paths: list[str] | None = None,
+    staging_path: str = "",
+) -> bool:
+    cand = target_dir or raw_target
+    if not cand:
+        return False
+    for pp in (prod_paths or []):
+        if str(pp or "").strip():
+            if _is_under_dir(cand, str(pp)) or _is_under_dir(str(pp), cand):
+                return False
+    if staging_path and _same_resolved_path(cand, staging_path):
+        return True
+    check_str = f"{raw_target} {cand}".lower().replace("\\", "/")
+    return bool(re.search(r"(?:^|[/._-])staging(?:$|[/._-])", check_str))
+
+
+def detect_deploy_command(
+    cmd: str,
+    _depth: int = 0,
+    *,
+    cwd: str = "",
+    prod_paths: list[str] | None = None,
+    staging_path: str = "",
+) -> dict | None:
+    """Detects cloud deploys, mutating cloud CLIs, inline deploy one-liners, deploy scripts, and prod promote."""
+    if not cmd or _depth > 4:
+        return None
+
+    # 1. Inspect command substitutions $(...) and `...` first (even inside double-quoted descriptive flags!)
+    eff_for_subs = _resolve_effective_cwd(cmd, cwd) if cwd else _resolve_effective_cwd(cmd, "")
+    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
+        sub_hit = detect_deploy_command(
+            sub_cmd,
+            _depth=_depth + 1,
+            cwd=eff_for_subs,
+            prod_paths=prod_paths,
+            staging_path=staging_path,
+        )
+        if sub_hit:
+            return sub_hit
+
+    cur_cwd = str(cwd or "").strip()
     for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
+            continue
+        raw_verb = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if raw_verb in ("cd", "pushd") and len(raw_seg) >= 2:
+            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+            continue
+
+        seg_cwd = _extract_segment_dir_override(raw_seg, cur_cwd)
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
-        raw_cmd = seg[0]
-        verb = os.path.basename(raw_cmd.replace("\\", "/")).lower()
-        rest = seg[1:]
-        non_flags = [t for t in rest if not t.startswith("-")]
-        first_sub = non_flags[0].lower() if non_flags else ""
-        second_sub = non_flags[1].lower() if len(non_flags) > 1 else ""
+        seg_cwd = _extract_segment_dir_override(seg, seg_cwd)
 
-        if verb == "firebase" and first_sub == "deploy":
-            return {
-                "kind": "firebase_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest, allow_short_p=True),
+        if _is_non_mutating_inspection_segment(seg):
+            continue
+
+        clean_seg = _strip_descriptive_flag_values(seg)
+        raw_cmd = clean_seg[0]
+        verb = _normalize_cli_binary_name(raw_cmd)
+        rest = clean_seg[1:]
+
+        def _hit(kind: str, is_cloud: bool = True, allow_short_p: bool = False, eff_d: str = "", extra: dict | None = None) -> dict:
+            res = {
+                "kind": kind,
+                "is_cloud_deploy": is_cloud,
+                "project_args": _extract_project_flags_from_tokens(rest, allow_short_p=allow_short_p),
+                "effective_dir": eff_d or seg_cwd,
             }
-        if verb == "gcloud" and (first_sub, second_sub) in (("run", "deploy"), ("functions", "deploy")):
-            return {
-                "kind": f"gcloud_{first_sub}_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb == "wrangler" and first_sub == "deploy":
-            return {
-                "kind": "wrangler_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb == "vercel" and (first_sub == "deploy" or "--prod" in rest):
-            return {
-                "kind": "vercel_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb == "netlify" and first_sub == "deploy" and "--prod" in rest:
-            return {
-                "kind": "netlify_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb == "npm" and first_sub == "run" and second_sub.startswith("deploy"):
-            return {
-                "kind": "npm_run_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb in ("pnpm", "yarn") and (
-            first_sub.startswith("deploy") or (first_sub == "run" and second_sub.startswith("deploy"))
-        ):
-            return {
-                "kind": f"{verb}_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
-        if verb == "make" and any(t.lower().startswith("deploy") for t in non_flags):
-            return {
-                "kind": "make_deploy",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest),
-            }
+            if extra:
+                res.update(extra)
+            return res
+
+        if verb == "firebase":
+            fb_pos = _extract_positional_args(rest, _FIREBASE_VALUE_FLAGS)
+            fb_sub = fb_pos[0].lower() if fb_pos else ""
+            if fb_sub in _FIREBASE_MUTATING_SUBCMDS:
+                kind = "firebase_deploy" if fb_sub == "deploy" else f"firebase_{fb_sub.replace(':', '_')}"
+                return _hit(kind, is_cloud=True, allow_short_p=True)
+            continue
+
+        if verb == "gcloud":
+            g_kind = _match_gcloud_mutating(rest)
+            if g_kind:
+                return _hit(g_kind, is_cloud=True)
+            continue
+
+        if verb == "docker":
+            d_pos = [t.lower() for t in rest if not t.startswith("-")]
+            if d_pos[:1] == ["push"] or d_pos[:2] == ["image", "push"]:
+                return _hit("docker_push", is_cloud=True)
+            continue
+
+        if verb == "terraform":
+            tf_pos = [t.lower() for t in rest if not t.startswith("-")]
+            if tf_pos and tf_pos[0] in ("apply", "destroy"):
+                return _hit(f"terraform_{tf_pos[0]}", is_cloud=True)
+            continue
+
+        if verb == "wrangler":
+            w_pos = [t.lower() for t in rest if not t.startswith("-")]
+            if w_pos and w_pos[0] in ("deploy", "publish"):
+                return _hit("wrangler_deploy", is_cloud=True)
+            continue
+
+        if verb == "vercel":
+            v_pos = [t.lower() for t in _extract_positional_args(rest, frozenset({"--cwd", "--project-dir", "--scope", "-S", "-t", "--token", "-A", "--local-config"}))]
+            first_v = v_pos[0] if v_pos else ""
+            if first_v == "deploy" or "--prod" in rest or (not first_v and not any(t in ("-v", "--version") for t in rest)) or (first_v and first_v not in _VERCEL_NON_DEPLOY_SUBCMDS):
+                return _hit("vercel_deploy", is_cloud=True)
+            continue
+
+        if verb == "netlify":
+            n_pos = [t.lower() for t in rest if not t.startswith("-")]
+            if n_pos and n_pos[0] == "deploy":
+                return _hit("netlify_deploy", is_cloud=True)
+            continue
+
+        if verb == "npm":
+            npm_pos = [t.lower() for t in _extract_positional_args(rest, _PKG_MGR_VALUE_FLAGS)]
+            s1 = npm_pos[0] if npm_pos else ""
+            s2 = npm_pos[1] if len(npm_pos) > 1 else ""
+            if s1 == "publish" or s1.startswith("deploy") or (s1 == "run" and s2.startswith("deploy")):
+                return _hit("npm_run_deploy", is_cloud=True)
+            continue
+
+        if verb in ("pnpm", "yarn"):
+            pm_pos = [t.lower() for t in _extract_positional_args(rest, _PKG_MGR_VALUE_FLAGS)]
+            s1 = pm_pos[0] if pm_pos else ""
+            s2 = pm_pos[1] if len(pm_pos) > 1 else ""
+            if s1 == "publish" or s1.startswith("deploy") or (s1 == "run" and s2.startswith("deploy")):
+                return _hit(f"{verb}_deploy", is_cloud=True)
+            continue
+
+        if verb == "make":
+            m_pos = [t.lower() for t in _extract_positional_args(rest, frozenset({"-C", "--directory", "-f", "--file"}))]
+            if any(t.startswith("deploy") for t in m_pos):
+                return _hit("make_deploy", is_cloud=True)
+            continue
+
+        if verb == "launchctl":
+            low_rest = [t.lower() for t in rest]
+            if any(t.startswith("system/") or "/launchdaemons" in t for t in low_rest):
+                return _hit("launchctl_system", is_cloud=True)
+            continue
+
+        if verb in ("source", ".") and rest:
+            s_tok = rest[0]
+            s_base = os.path.basename(s_tok.replace("\\", "/")).lower()
+            if _DEPLOY_SHELL_SCRIPT_RX.match(s_base):
+                return _hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(s_tok, seg_cwd))
+            continue
+
         if _DEPLOY_SCRIPT_NAME_RX.match(verb):
-            return {
-                "kind": "deploy_script",
-                "is_cloud_deploy": True,
-                "project_args": _extract_project_flags_from_tokens(rest, allow_short_p=True),
-            }
+            return _hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(raw_cmd, seg_cwd))
+
         if verb in ("bash", "sh", "zsh"):
             for i, tok in enumerate(rest):
                 if tok == "-c" and i + 1 < len(rest):
-                    inner = detect_deploy_command(rest[i + 1], _depth=_depth + 1)
+                    inner = detect_deploy_command(
+                        rest[i + 1],
+                        _depth=_depth + 1,
+                        cwd=seg_cwd,
+                        prod_paths=prod_paths,
+                        staging_path=staging_path,
+                    )
                     if inner:
                         return inner
                     break
                 if not tok.startswith("-"):
                     s_base = os.path.basename(tok.replace("\\", "/")).lower()
-                    if _DEPLOY_SCRIPT_NAME_RX.match(s_base):
+                    if _DEPLOY_SHELL_SCRIPT_RX.match(s_base):
+                        eff_s = _refine_script_effective_dir(tok, seg_cwd)
                         return {
                             "kind": "deploy_script",
                             "is_cloud_deploy": True,
                             "project_args": _extract_project_flags_from_tokens(rest[i + 1:], allow_short_p=True),
+                            "effective_dir": eff_s,
                         }
                     break
+            continue
+
+        if verb in ("node", "nodejs", "bun"):
+            for i, tok in enumerate(rest):
+                if tok in ("-e", "--eval", "-p", "--print") and i + 1 < len(rest):
+                    inl = _detect_inline_code_deploy(rest[i + 1])
+                    if inl:
+                        inl["effective_dir"] = seg_cwd
+                        return inl
+                    break
+            continue
+
         if verb in ("python", "python3") or verb.startswith("python3."):
             idx = 0
+            inline_hit = None
             while idx < len(rest) and rest[idx].startswith("-"):
-                if rest[idx] in ("-m", "-c"):
+                if rest[idx] == "-c" and idx + 1 < len(rest):
+                    inline_hit = _detect_inline_code_deploy(rest[idx + 1])
+                    idx = len(rest)
+                    break
+                if rest[idx] == "-m":
                     idx = len(rest)
                     break
                 idx += 1
+            if inline_hit:
+                inline_hit["effective_dir"] = seg_cwd
+                return inline_hit
             if idx < len(rest):
-                s_base = os.path.basename(rest[idx].replace("\\", "/")).lower()
+                s_tok = rest[idx]
+                s_base = os.path.basename(s_tok.replace("\\", "/")).lower()
                 if s_base == "god_mode.py":
                     rem = rest[idx + 1:]
                     sub = next((t.lower() for t in rem if not t.startswith("-")), "")
-                    if sub == "promote" and "--apply" in rem:
+                    if sub == "promote" and "--apply" in rem and "--dry-run" not in rem:
+                        raw_tgt = ""
+                        for k, rt in enumerate(rem):
+                            if rt == "--target" and k + 1 < len(rem):
+                                raw_tgt = rem[k + 1]
+                                break
+                            if rt.startswith("--target="):
+                                raw_tgt = rt.split("=", 1)[1]
+                                break
+                        tgt_abs = _resolve_dir_token(raw_tgt, seg_cwd) if raw_tgt else ""
+                        if _is_local_staging_promote_target(tgt_abs, raw_tgt, prod_paths=prod_paths, staging_path=staging_path):
+                            continue
                         return {
                             "kind": "god_mode_promote",
                             "is_cloud_deploy": False,
                             "project_args": [],
+                            "effective_dir": tgt_abs or seg_cwd,
+                            "target_dir": tgt_abs,
                         }
-                elif _DEPLOY_SCRIPT_NAME_RX.match(s_base):
+                elif _DEPLOY_PY_SCRIPT_RX.match(s_base):
+                    eff_py = _refine_script_effective_dir(s_tok, seg_cwd)
                     return {
                         "kind": "deploy_script",
                         "is_cloud_deploy": True,
                         "project_args": _extract_project_flags_from_tokens(rest[idx + 1:]),
+                        "effective_dir": eff_py,
                     }
     return None
 
 
-def extract_deploy_cloud_targets(cmd: str, *candidate_dirs: str) -> set[str]:
-    """Extracts normalized cloud target IDs from command flags and .firebaserc/firebase.json."""
+def resolve_command_effective_dir(cmd: str, base_cwd: str = "") -> str:
+    """Resolves the effective target directory of a deploy/git command tracking cd, git -C, npm --prefix, --project-dir."""
+    if not cmd:
+        return str(base_cwd or "").strip()
+    d_info = detect_deploy_command(cmd, cwd=base_cwd)
+    if d_info and str(d_info.get("effective_dir") or "").strip():
+        return str(d_info["effective_dir"]).strip()
+    cur_cwd = str(base_cwd or "").strip()
+    last_override = cur_cwd
+    for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
+            continue
+        v = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if v in ("cd", "pushd") and len(raw_seg) >= 2:
+            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+            last_override = cur_cwd
+            continue
+        last_override = _extract_segment_dir_override(raw_seg, cur_cwd)
+    return last_override or cur_cwd
+
+
+def extract_explicit_project_targets(cmd: str) -> set[str]:
+    """Extracts ONLY explicit --project / -P flags passed on the command line (or inside command substitutions)."""
     targets: set[str] = set()
-    deploy_info = detect_deploy_command(cmd)
-    if deploy_info:
-        for p in deploy_info.get("project_args") or []:
+    if not cmd:
+        return targets
+    d_info = detect_deploy_command(cmd)
+    if d_info:
+        for p in d_info.get("project_args") or []:
             if str(p or "").strip():
                 targets.add(str(p).strip().lower())
     for seg in _split_shell_segments(cmd):
-        for p in _extract_project_flags_from_tokens(seg, allow_short_p=False):
+        clean_seg = _strip_descriptive_flag_values(seg)
+        v = _normalize_cli_binary_name(clean_seg[0]) if clean_seg else ""
+        for p in _extract_project_flags_from_tokens(clean_seg, allow_short_p=(v == "firebase")):
             if p:
                 targets.add(p)
+    for sub in extract_command_substitutions(cmd):
+        targets.update(extract_explicit_project_targets(sub))
+    return targets
+
+
+def extract_deploy_cloud_targets(cmd: str, *candidate_dirs: str) -> set[str]:
+    """Extracts normalized cloud target IDs from command flags and .firebaserc/firebase.json in effective dirs."""
+    targets = extract_explicit_project_targets(cmd)
     for d in candidate_dirs:
         if d:
             targets.update(extract_cloud_targets_from_dir(d))
     return targets
 
 
-def detect_blanket_git_add(cmd: str) -> bool:
-    """Detects blanket 'git add .' / 'git add -A' / 'git add --all' / 'git add *' commands."""
-    if not cmd:
+def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
+    """
+    Token-exact detector for blanket staging/commit in Release Regia repos:
+    - git add . / -A / --all / * / -u / --update
+    - git commit -a / -am / -sam / --all / -o . / .
+    Never blocks explicit paths like 'git add ./config.py' or 'git add tests/test_*.py' or 'git commit -m "... -a"'.
+    """
+    if not cmd or _depth > 3:
         return False
+    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
+        if detect_blanket_git_add(sub_cmd, _depth=_depth + 1):
+            return True
+
     for raw_seg in _split_shell_segments(cmd):
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
-        if os.path.basename(seg[0].replace("\\", "/")).lower() != "git":
+        verb = _normalize_cli_binary_name(seg[0])
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 2 < len(seg) + 1:
+                    if i + 1 < len(seg[1:]) and detect_blanket_git_add(seg[1:][i + 1], _depth=_depth + 1):
+                        return True
+                    break
+        if verb != "git":
             continue
-        i = 1
-        subcmd = ""
-        while i < len(seg):
-            tok = seg[i]
-            if tok in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(seg):
-                i += 2
+        subcmd, sub_args, _ = _extract_git_subcommand_and_args(seg)
+        if subcmd == "add":
+            if any(t in ("--dry-run", "-n", "-h", "--help") for t in sub_args):
                 continue
-            if tok.startswith("-"):
-                i += 1
+            j = 0
+            after_dd = False
+            while j < len(sub_args):
+                tok = sub_args[j]
+                if tok == "--" and not after_dd:
+                    after_dd = True
+                    j += 1
+                    continue
+                if not after_dd:
+                    if tok in ("-A", "--all", "-u", "--update", "--no-ignore-removal"):
+                        return True
+                    if tok in ("--chmod", "--pathspec-from-file") and j + 1 < len(sub_args):
+                        j += 2
+                        continue
+                    if tok.startswith("-") and not tok.startswith("--"):
+                        flags_str = tok[1:]
+                        if "A" in flags_str or "u" in flags_str:
+                            return True
+                        j += 1
+                        continue
+                    if tok.startswith("--"):
+                        j += 1
+                        continue
+                if tok in (".", "./", "*", ":/", ":/*"):
+                    return True
+                j += 1
+        elif subcmd == "commit":
+            if any(t in ("--dry-run", "-h", "--help") for t in sub_args):
                 continue
-            subcmd = tok.lower()
-            i += 1
+            value_flags = {
+                "-m", "--message", "-F", "--file", "-c", "--reedit-message",
+                "-C", "--reuse-message", "--fixup", "--squash", "--author",
+                "--date", "-t", "--template", "--cleanup", "--trailer",
+                "--pathspec-from-file",
+            }
+            j = 0
+            after_dd = False
+            while j < len(sub_args):
+                tok = sub_args[j]
+                if tok == "--" and not after_dd:
+                    after_dd = True
+                    j += 1
+                    continue
+                if not after_dd:
+                    if tok == "--all":
+                        return True
+                    if tok in value_flags:
+                        j += 2 if (j + 1 < len(sub_args)) else 1
+                        continue
+                    if tok.startswith("--"):
+                        j += 1
+                        continue
+                    if tok.startswith("-"):
+                        chars = tok[1:]
+                        consume_next = False
+                        for pos_idx, ch in enumerate(chars):
+                            if ch == "a":
+                                return True
+                            if ch in ("m", "F", "c", "C", "t", "u", "S"):
+                                # Any remaining chars in this cluster are attached arg (e.g. -m"msg -a")
+                                if pos_idx == len(chars) - 1 and ch in ("m", "F", "c", "C", "t"):
+                                    consume_next = True
+                                break
+                        j += 2 if (consume_next and j + 1 < len(sub_args)) else 1
+                        continue
+                if tok in (".", "./", "*", ":/", ":/*"):
+                    return True
+                j += 1
+    return False
+
+
+def _read_git_head_branch_fast(repo_dir: str) -> str:
+    """Lockless <0.1ms read of current checked-out Git branch name from .git/HEAD."""
+    if not repo_dir:
+        return ""
+    try:
+        cur = os.path.normpath(os.path.realpath(os.path.expanduser(repo_dir)))
+    except OSError:
+        return ""
+    if not os.path.isdir(cur):
+        cur = os.path.dirname(cur)
+    walk = cur
+    git_dir = ""
+    for _ in range(16):
+        ge = os.path.join(walk, ".git")
+        if os.path.isdir(ge):
+            git_dir = ge
             break
-        if subcmd != "add":
+        if os.path.isfile(ge):
+            try:
+                with open(ge, "r", encoding="utf-8", errors="ignore") as fp:
+                    fl = fp.readline().strip()
+                if fl.lower().startswith("gitdir:"):
+                    raw_gd = fl.split(":", 1)[1].strip()
+                    git_dir = raw_gd if os.path.isabs(raw_gd) else os.path.normpath(os.path.join(walk, raw_gd))
+            except OSError:
+                pass
+            break
+        parent = os.path.dirname(walk)
+        if parent == walk:
+            break
+        walk = parent
+    if not git_dir:
+        return ""
+    head_file = os.path.join(git_dir, "HEAD")
+    if not os.path.isfile(head_file):
+        return ""
+    try:
+        with open(head_file, "r", encoding="utf-8", errors="ignore") as fp:
+            line = fp.readline().strip()
+        if line.startswith("ref: refs/heads/"):
+            return line[len("ref: refs/heads/"):].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> dict | None:
+    """
+    Detects destructive Git commands (git reset --hard, git push --force/-f/--force-with-lease)
+    and git push targeting production branches (main, master, prod, production).
+    """
+    if not cmd or _depth > 3:
+        return None
+    eff_sub_cwd = _resolve_effective_cwd(cmd, cwd)
+    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
+        hit = detect_destructive_or_prod_git(sub_cmd, cwd=eff_sub_cwd, _depth=_depth + 1)
+        if hit:
+            return hit
+
+    cur_cwd = str(cwd or "").strip()
+    for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
             continue
-        add_args = seg[i:]
-        for tok in add_args:
-            if tok == "--":
+        rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if rv in ("cd", "pushd") and len(raw_seg) >= 2:
+            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        verb = _normalize_cli_binary_name(seg[0])
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    hit = detect_destructive_or_prod_git(seg[1:][i + 1], cwd=cur_cwd, _depth=_depth + 1)
+                    if hit:
+                        return hit
+                    break
+        if verb != "git":
+            continue
+        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, cur_cwd)
+        if any(t in ("--dry-run", "-n", "-h", "--help") for t in sub_args):
+            continue
+        if subcmd == "reset" and "--hard" in sub_args:
+            return {"kind": "git_reset_hard", "is_destructive": True, "effective_dir": git_dir}
+        if subcmd == "push":
+            is_force = False
+            pos: list[str] = []
+            j = 0
+            while j < len(sub_args):
+                tok = sub_args[j]
+                low = tok.lower()
+                if low in ("--force", "-f", "--force-with-lease", "--force-if-includes") or low.startswith("--force-with-lease="):
+                    is_force = True
+                    j += 1
+                    continue
+                if tok in ("--repo", "-o", "--push-option", "--receive-pack", "--exec") and j + 1 < len(sub_args):
+                    j += 2
+                    continue
+                if tok.startswith("-") and not tok.startswith("--") and "f" in tok[1:]:
+                    is_force = True
+                    j += 1
+                    continue
+                if tok.startswith("-"):
+                    j += 1
+                    continue
+                pos.append(tok)
+                j += 1
+
+            refspecs = pos[1:] if len(pos) >= 2 else []
+            target_branches: list[str] = []
+            for rs in refspecs:
+                clean_rs = rs
+                if clean_rs.startswith("+"):
+                    is_force = True
+                    clean_rs = clean_rs[1:]
+                dst = clean_rs.split(":", 1)[1] if ":" in clean_rs else clean_rs
+                if dst.startswith("refs/heads/"):
+                    dst = dst[len("refs/heads/"):]
+                if dst:
+                    target_branches.append(dst.lower())
+            if not target_branches and len(pos) <= 1:
+                # Bare 'git push' or 'git push origin' -> inspect HEAD branch if on main/master/prod/production
+                head_br = _read_git_head_branch_fast(git_dir).lower()
+                if head_br:
+                    target_branches.append(head_br)
+            elif len(pos) == 1 and pos[0].lower() in PROD_GIT_BRANCHES:
+                target_branches.append(pos[0].lower())
+
+            prod_hits = sorted(set(target_branches) & PROD_GIT_BRANCHES)
+            if is_force:
+                return {
+                    "kind": "git_push_force",
+                    "is_destructive": True,
+                    "prod_branches": prod_hits,
+                    "effective_dir": git_dir,
+                }
+            if prod_hits:
+                return {
+                    "kind": "git_push_prod_branch",
+                    "is_destructive": False,
+                    "prod_branches": prod_hits,
+                    "effective_dir": git_dir,
+                }
+    return None
+
+
+def extract_git_commit_context(cmd: str, base_cwd: str = "") -> dict | None:
+    """
+    If cmd contains a 'git commit' invocation, returns effective_dir, explicit git-add paths
+    earlier in the same command chain, and explicit file pathspecs passed to git commit.
+    """
+    if not cmd:
+        return None
+    cur_cwd = str(base_cwd or "").strip()
+    staged_in_chain: list[str] = []
+    commit_paths: list[str] = []
+    commit_dir = ""
+    has_commit = False
+
+    commit_val_flags = {
+        "-m", "--message", "-F", "--file", "-c", "--reedit-message",
+        "-C", "--reuse-message", "--fixup", "--squash", "--author",
+        "--date", "-t", "--template", "--cleanup", "--trailer",
+        "--pathspec-from-file",
+    }
+
+    for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
+            continue
+        rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if rv in ("cd", "pushd") and len(raw_seg) >= 2:
+            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg or _normalize_cli_binary_name(seg[0]) != "git":
+            continue
+        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, cur_cwd)
+        if subcmd == "add":
+            after_dd = False
+            j = 0
+            while j < len(sub_args):
+                tok = sub_args[j]
+                if tok == "--" and not after_dd:
+                    after_dd = True
+                    j += 1
+                    continue
+                if not after_dd and tok in ("--chmod", "--pathspec-from-file") and j + 1 < len(sub_args):
+                    j += 2
+                    continue
+                if not after_dd and tok.startswith("-"):
+                    j += 1
+                    continue
+                staged_in_chain.append(tok)
+                j += 1
+        elif subcmd == "commit":
+            if any(t in ("--dry-run", "-h", "--help") for t in sub_args):
                 continue
-            if tok in ("-A", "--all"):
-                return True
-            if tok.startswith("-") and not tok.startswith("--") and "A" in tok[1:]:
-                return True
-            if tok in (".", "./", "*", ":/", ":/*"):
-                return True
+            has_commit = True
+            commit_dir = git_dir or cur_cwd
+            after_dd = False
+            j = 0
+            while j < len(sub_args):
+                tok = sub_args[j]
+                if tok == "--" and not after_dd:
+                    after_dd = True
+                    j += 1
+                    continue
+                if not after_dd:
+                    if tok in commit_val_flags:
+                        j += 2 if (j + 1 < len(sub_args)) else 1
+                        continue
+                    if tok.startswith("--"):
+                        j += 1
+                        continue
+                    if tok.startswith("-"):
+                        chars = tok[1:]
+                        consume_next = False
+                        for pos_idx, ch in enumerate(chars):
+                            if ch in ("m", "F", "c", "C", "t"):
+                                if pos_idx == len(chars) - 1:
+                                    consume_next = True
+                                break
+                        j += 2 if (consume_next and j + 1 < len(sub_args)) else 1
+                        continue
+                commit_paths.append(tok)
+                j += 1
+
+    if not has_commit:
+        return None
+    return {
+        "effective_dir": commit_dir,
+        "staged_in_chain": staged_in_chain,
+        "commit_paths": commit_paths,
+    }
+
+
+def is_generated_nonblocking_doc(rel_path: str) -> bool:
+    """Returns True for generated/log files (Changelog*.md, *TOPOGRAPHY*.md, graphify-out/*) exempt from commit force_ask."""
+    clean = str(rel_path or "").replace("\\", "/").strip("/")
+    if not clean:
+        return False
+    low = clean.lower()
+    if low.startswith("graphify-out/") or "/graphify-out/" in low:
+        return True
+    base = os.path.basename(low)
+    if base.startswith("changelog") and base.endswith(".md"):
+        return True
+    if "topography" in base and base.endswith(".md"):
+        return True
     return False
 
 
@@ -708,15 +1825,12 @@ def _prod_deny_reason(target_label: str, prod_match: str, dev_path: str, reg_lib
 
 def _resolve_effective_cwd(cmd: str, base_cwd: str) -> str:
     eff = base_cwd
-    for m_cd in re.finditer(r"(?:^|[;&|])\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", cmd):
-        raw_cd = m_cd.group(1).strip().strip("'\"")
-        if not raw_cd or raw_cd.startswith("$"):
+    for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
             continue
-        cd_exp = os.path.expanduser(raw_cd)
-        if os.path.isabs(cd_exp):
-            eff = os.path.normpath(os.path.realpath(cd_exp))
-        elif eff:
-            eff = os.path.normpath(os.path.realpath(os.path.join(eff, cd_exp)))
+        v = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if v in ("cd", "pushd") and len(raw_seg) >= 2:
+            eff = _resolve_dir_token(raw_seg[1], eff)
     return eff
 
 
@@ -791,18 +1905,26 @@ def _is_strictly_readonly_for_prod(cmd: str) -> bool:
 
 
 def _split_shell_segments(cmd: str) -> list[list[str]]:
-    """Splits a shell command into per-invocation token lists across ; && || |."""
+    """Splits a shell command into per-invocation token lists across ; && || | and unquoted newlines."""
+    collapsed = _collapse_line_continuations(cmd)
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+        lex = shlex.shlex(collapsed, posix=True, punctuation_chars=";&|\n")
+        lex.whitespace = " \t\r"
         lex.whitespace_split = True
         raw_tokens = list(lex)
     except ValueError:
-        raw_tokens = cmd.split()
+        segments_fb: list[list[str]] = []
+        for chunk in re.split(r"(?:\r?\n|&&|\|\||[;|])", collapsed):
+            toks = [t.strip("'\"") for t in chunk.split() if t.strip()]
+            if toks:
+                segments_fb.append(toks)
+        return segments_fb
 
     segments: list[list[str]] = []
     cur: list[str] = []
+    sep_chars = {";", "&", "|", "\n"}
     for tok in raw_tokens:
-        if tok in (";", "&&", "||", "|", "&"):
+        if tok and set(tok) <= sep_chars:
             if cur:
                 segments.append(cur)
                 cur = []
@@ -1076,13 +2198,147 @@ def _is_director_forbidden_spawn_cmd(cmd: str) -> bool:
     return False
 
 
+def _is_safe_local_launchctl_segment(seg: list[str]) -> bool:
+    """Allows 'launchctl kickstart [-k] gui/<uid_or_var>/<service>' (local macOS LaunchAgent), blocking system/."""
+    if not seg or _normalize_cli_binary_name(seg[0]) != "launchctl":
+        return False
+    rest = seg[1:]
+    if any(t.lower().startswith("system/") or "/launchdaemons" in t.lower() for t in rest):
+        return False
+    non_flags = [t for t in rest if not t.startswith("-")]
+    flags = [t for t in rest if t.startswith("-")]
+    if len(non_flags) == 1 and non_flags[0].lower() == "list" and not flags:
+        return True
+    if len(non_flags) == 2 and non_flags[0].lower() == "kickstart":
+        if any(f not in ("-k", "-p", "-kp", "-pk") for f in flags):
+            return False
+        target = non_flags[1]
+        if target.startswith("gui/") and target.count("/") >= 2 and ".." not in target:
+            return True
+    return False
+
+
+def _is_safe_local_docker_segment(seg: list[str]) -> bool:
+    """Allows local 'docker build ...' and 'docker compose up/down/ps/logs/build ...'."""
+    if not seg or _normalize_cli_binary_name(seg[0]) != "docker":
+        return False
+    pos = [t.lower() for t in seg[1:] if not t.startswith("-")]
+    if not pos:
+        return False
+    if pos[0] == "build":
+        return True
+    if pos[0] == "compose" and len(pos) >= 2 and pos[1] in ("up", "down", "ps", "logs", "build", "config", "version"):
+        return True
+    return False
+
+
+def should_preserve_integration_verified(
+    cmd: str,
+    cwd: str = "",
+    artifact_dir: str = "",
+    own_brain: str = "",
+    runtime_dir: str = "",
+    extra_safe_prefixes: tuple[str, ...] = (),
+) -> bool:
+    """
+    Returns True when a run_command call executed by an Orchestrator after verify-integration
+    does NOT modify working-tree source files (e.g. update_status_bar.py, git add <files>,
+    git status/diff/log, git commit/push, deploy commands, tests/linters).
+    """
+    if not cmd:
+        return True
+    if any(cmd.startswith(pfx) for pfx in (extra_safe_prefixes or ())):
+        return True
+    if _is_safe_internal_script_cmd(cmd, cwd=cwd):
+        return True
+    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
+        if not should_preserve_integration_verified(
+            sub_cmd,
+            cwd=cwd,
+            artifact_dir=artifact_dir,
+            own_brain=own_brain,
+            runtime_dir=runtime_dir,
+            extra_safe_prefixes=extra_safe_prefixes,
+        ):
+            return False
+
+    # Any shell redirect/tee/rm/mv/cp writing to a non-temp repo path invalidates verification
+    for wt in _extract_extended_prod_targets(cmd, cwd, ws_path=cwd):
+        if (
+            (artifact_dir and _is_under_dir(wt, artifact_dir))
+            or (own_brain and _is_under_dir(wt, own_brain))
+            or (runtime_dir and _is_under_dir(wt, runtime_dir))
+            or _is_safe_temp_target(wt)
+        ):
+            continue
+        return False
+
+    if detect_deploy_command(cmd, cwd=cwd) is not None:
+        return True
+
+    safe_git_post_verify = {
+        "status", "diff", "log", "show", "branch", "rev-parse", "ls-files",
+        "blame", "grep", "describe", "remote", "tag", "add", "commit", "push",
+    }
+    for raw_seg in _split_shell_segments(cmd):
+        if not raw_seg:
+            continue
+        rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+        if rv in ("cd", "pushd"):
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        if _is_non_mutating_inspection_segment(seg):
+            continue
+        verb = _normalize_cli_binary_name(seg[0])
+        rest = seg[1:]
+        if verb == "git":
+            gsub, gargs, _ = _extract_git_subcommand_and_args(seg, cwd)
+            if gsub == "branch" and any(a in ("-d", "-D", "-m", "-M") for a in gargs):
+                return False
+            if gsub in safe_git_post_verify:
+                continue
+            return False
+        if verb in ("npm", "pnpm", "yarn"):
+            p_pos = [t.lower() for t in _extract_positional_args(rest, _PKG_MGR_VALUE_FLAGS)]
+            if p_pos[:1] == ["test"] or (len(p_pos) >= 2 and p_pos[0] == "run" and p_pos[1] in ("build", "preview", "lint", "typecheck", "test")):
+                continue
+            return False
+        if verb in ("pytest", "tsc", "playwright"):
+            continue
+        if verb == "firebase":
+            fb_pos = [t.lower() for t in _extract_positional_args(rest, _FIREBASE_VALUE_FLAGS)]
+            if fb_pos and fb_pos[0] in ("projects:list", "hosting:channel:list", "apps:list", "login:list"):
+                continue
+            return False
+        if verb == "gcloud" and _match_gcloud_mutating(rest) is None:
+            continue
+        return False
+    return True
+
+
 def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[str], artifact_dir: str, own_brain: str, handover_path: str) -> bool:
     """Returns False (escalating to native 'force_ask') only on genuinely indirect/grey child shell commands."""
     no_single_quotes = re.sub(r"'[^']*'", " ", cmd)
-    if "`" in no_single_quotes or "$(" in no_single_quotes:
+    # Allow harmless $(id -u) ONLY inside gui/$(id -u)/<service> for local macOS LaunchAgent kickstart
+    sanitized_for_subshell = re.sub(r"gui/\$\(id\s+-u\)/[A-Za-z0-9_.-]+", "gui/UID/svc", no_single_quotes)
+    if "`" in sanitized_for_subshell or "$(" in sanitized_for_subshell:
         return False
     if INLINE_SCRIPT_EXEC_RX.search(cmd) or GREY_CHILD_CMD_RX.search(_strip_quoted_args(cmd)):
         return False
+
+    segments = _split_shell_segments(HARMLESS_FD_REDIRECT_RX.sub(" ", sanitized_for_subshell))
+    for raw_seg in segments:
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        v = _normalize_cli_binary_name(seg[0])
+        if v == "docker" and not _is_safe_local_docker_segment(seg):
+            return False
+        if v == "launchctl" and not _is_safe_local_launchctl_segment(seg):
+            return False
+
     if _is_strictly_readonly_for_prod(cmd):
         return True
 
@@ -1091,14 +2347,17 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
         cur_cwd = cwd or ws_path
         home_gemini_cfg = os.path.realpath(os.path.expanduser("~/.gemini/config"))
         script_runners = {"python", "python3", "node", "bash", "sh", "zsh"}
-        for seg in _split_shell_segments(HARMLESS_FD_REDIRECT_RX.sub(" ", cmd)):
+        safe_check_scripts = {"update_status_bar.py", "pre_deploy_check.py", "reality_census_local.py", "security_audit.py", "god_mode.py"}
+        for seg in segments:
             if not seg:
                 continue
             verb = os.path.basename(seg[0]).lower()
-            if verb == "cd" and len(seg) >= 2:
+            if verb in ("cd", "pushd") and len(seg) >= 2:
                 nxt = _resolve_target_token(seg[1], cur_cwd)
                 if nxt:
                     cur_cwd = nxt
+                continue
+            if _is_shell_syntax_check(verb, seg[1:]):
                 continue
             if verb in script_runners or verb.startswith("python3."):
                 idx = 1
@@ -1108,6 +2367,9 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
                         break
                     idx += 1
                 if idx < len(seg):
+                    s_base = os.path.basename(seg[idx].replace("\\", "/")).lower()
+                    if s_base in safe_check_scripts:
+                        continue
                     starget = _resolve_target_token(seg[idx], cur_cwd)
                     if starget and ws_path and _is_under_dir(starget, ws_path):
                         in_allowed = (

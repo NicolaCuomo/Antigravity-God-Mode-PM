@@ -23,9 +23,11 @@ from gm_core.hook_policies import (  # noqa: F401
     _has_spooled_alerts_fast,
     _is_disabled_fast,
     _log_hook_error,
+    _match_release_regia_entry,
     _read_last_planner_text,
     _read_stdin_json,
     _resolve_fast_runtime_dir,
+    _resolve_live_release_regias_from_reg,
     _sync_own_metrics,
     run_hook_cli,
 )

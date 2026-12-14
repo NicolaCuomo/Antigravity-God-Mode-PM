@@ -133,6 +133,7 @@ from gm_core.orchestrator_tools import (  # noqa: F401
     cmd_setup_local,
 )
 from gm_core.storage import load_state, save_json_atomic  # noqa: F401
+from reality_census_local import cmd_reality_census, run_reality_census  # noqa: F401
 
 
 if __name__ == "__main__":

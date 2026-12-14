@@ -94,6 +94,7 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
         hop_count=args.hop_count,
         deploy_env=getattr(args, "deploy_env", None),
         ports_manifest=getattr(args, "ports_manifest", None),
+        deploy_order=getattr(args, "deploy_order", None),
     )
     same_project = bool(from_pid and to_pid and from_pid == to_pid)
     to_title = str(to_node.get("title") or to_id[:8]).strip()

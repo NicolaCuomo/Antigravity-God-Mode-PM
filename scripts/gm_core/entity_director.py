@@ -421,9 +421,16 @@ def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
             rec["updated_at"] = ts
 
         ws_paths = _collect_release_regia_workspace_paths(reg, rec, tree)
+        rk_val = str(rec.get("repo_key") or "")
+        comp_keys = (
+            [[rk_val, ct] for ct in cts]
+            if (rk_val and cts)
+            else ([[rk_val, ""]] if rk_val else [["", ct] for ct in cts])
+        )
         active_snapshot[pkey] = {
             "platform_key": rec["platform_key"],
-            "repo_key": str(rec.get("repo_key") or ""),
+            "repo_key": rk_val,
+            "composite_keys": comp_keys,
             "workspace_path": str(rec.get("workspace_path") or ""),
             "workspace_paths": ws_paths,
             "root_chat_id": root_id,
@@ -1995,9 +2002,15 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
                 release_regias.pop(ex_key, None)
 
         ts = storage.now_iso()
+        comp_keys = (
+            [[repo_key, ct] for ct in cloud_targets]
+            if (repo_key and cloud_targets)
+            else ([[repo_key, ""]] if repo_key else [["", ct] for ct in cloud_targets])
+        )
         record = {
             "platform_key": platform_key,
             "repo_key": repo_key,
+            "composite_keys": comp_keys,
             "workspace_path": ws_norm,
             "root_chat_id": root_id,
             "active_regia_id": active_id,
@@ -2072,6 +2085,7 @@ def cmd_release_regia_status(args: argparse.Namespace) -> int:
                 "from_chat_id": m.get("from_chat_id"),
                 "summary": m.get("summary"),
                 "deploy_env": m.get("deploy_env"),
+                "deploy_order": m.get("deploy_order"),
                 "ports_manifest": m.get("ports_manifest"),
                 "created_at": m.get("created_at"),
             }

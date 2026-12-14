@@ -66,6 +66,10 @@ python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "Che
 python3 scripts/god_mode.py convoy-advance --convoy-id "<cv_id>" --status READY_FOR_REVIEW --step-note "Spec validated" --notify-back
 python3 scripts/god_mode.py convoy-list --entity-id ent-acme-corp --json
 python3 scripts/god_mode.py refinery-check --workspace "<repo_or_worktree_path>" --json
+python3 scripts/god_mode.py reality-census --repo "<repo_path>" --files "<file1>" "<file2>" --idea "<change>" --ollama-premortem --json
+python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" --cloud-target "<proj_id>" --json
+python3 scripts/god_mode.py release-regia-status --json
+python3 scripts/god_mode.py bridge-send --from "<from_id>" --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --deploy-order "db->api->hosting" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
 
 # Environment isolation, promotion, snapshots, rollback & emergency controls
 python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/god_mode_<name>" --mode 3-tier --create-worktrees --apply

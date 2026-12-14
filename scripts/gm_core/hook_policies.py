@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -254,6 +255,10 @@ def _format_bridge_injection(messages: list[dict]) -> str:
         extra_parts: list[str] = []
         if m.get("deploy_env"):
             extra_parts.append(f"deploy_env={m['deploy_env']}")
+        if m.get("deploy_order") is not None:
+            do_val = m["deploy_order"]
+            do_txt = json.dumps(do_val, ensure_ascii=False) if isinstance(do_val, (dict, list)) else str(do_val)
+            extra_parts.append(f"deploy_order={do_txt}")
         if m.get("ports_manifest") is not None:
             pm = m["ports_manifest"]
             pm_txt = json.dumps(pm, ensure_ascii=False) if isinstance(pm, (dict, list)) else str(pm)
@@ -630,35 +635,81 @@ def _load_protected_repos_snapshot_fast() -> dict:
         return {}
 
 
+def _entry_matches_effective_repo(entry: dict, eff_dir: str) -> bool:
+    """Checks whether eff_dir belongs to the exact same Git repository / workspace as a Release Regia entry."""
+    if not eff_dir:
+        return False
+    eff_strict_git = hs._find_git_root_strict(eff_dir)
+    eff_rk = hs._fast_git_common_root(eff_dir)
+    entry_rk = str(entry.get("repo_key") or "").strip()
+    if entry_rk and eff_rk and entry_rk == eff_rk:
+        return True
+    if eff_strict_git and entry_rk and eff_strict_git != entry_rk:
+        return False
+    ws_cands = list(entry.get("workspace_paths") or [])
+    if entry.get("workspace_path"):
+        ws_cands.append(entry["workspace_path"])
+    for wp in ws_cands:
+        if wp and hs._is_under_dir(eff_dir, str(wp)):
+            if eff_strict_git and entry_rk and eff_strict_git != entry_rk:
+                continue
+            return True
+    return False
+
+
 def _match_release_regia_entry(
     release_regias_map: dict,
     cmd: str,
     *candidate_dirs: str,
 ) -> dict | None:
+    """
+    Matches an active Release Regia using the mandatory composite key (effective_repo_key, cloud_target),
+    with fallback to effective_repo_key within the same repo when no conflicting cloud_target is specified.
+    NEVER authorizes or matches Repo B merely because it shares a cloud_target / --project with Repo A.
+    """
     if not isinstance(release_regias_map, dict) or not release_regias_map:
         return None
-    cand_dirs = [str(d).strip() for d in candidate_dirs if str(d or "").strip()]
-    cand_repo_keys = {
-        rk for rk in (hs._fast_git_common_root(d) for d in cand_dirs) if rk
-    }
-    cmd_cloud_targets = hs.extract_deploy_cloud_targets(cmd, *cand_dirs)
+    start_cwd = next((str(d).strip() for d in candidate_dirs if str(d or "").strip()), "")
+    eff_dir = hs.resolve_command_effective_dir(cmd, start_cwd) if cmd else start_cwd
+    explicit_cts = hs.extract_explicit_project_targets(cmd)
+    all_cmd_cts = hs.extract_deploy_cloud_targets(cmd, eff_dir) if eff_dir else set(explicit_cts)
 
     for entry in release_regias_map.values():
         if not isinstance(entry, dict):
             continue
         if str(entry.get("status") or "ACTIVE").upper() == "CLOSED":
             continue
-        entry_rk = str(entry.get("repo_key") or "").strip()
-        if entry_rk and entry_rk in cand_repo_keys:
-            return entry
-        ws_cands = list(entry.get("workspace_paths") or [])
-        if entry.get("workspace_path"):
-            ws_cands.append(entry["workspace_path"])
-        for wp in ws_cands:
-            if wp and any(hs._is_under_dir(cd, str(wp)) for cd in cand_dirs):
-                return entry
+        if not _entry_matches_effective_repo(entry, eff_dir):
+            continue
         entry_cts = {str(t).strip().lower() for t in (entry.get("cloud_targets") or []) if str(t).strip()}
-        if cmd_cloud_targets and entry_cts and (cmd_cloud_targets & entry_cts):
+        if explicit_cts:
+            if not entry_cts or not (explicit_cts <= entry_cts):
+                continue
+        if all_cmd_cts and entry_cts:
+            if not (all_cmd_cts & entry_cts):
+                continue
+        return entry
+    return None
+
+
+def _find_cloud_target_owner_entry(
+    release_regias_map: dict,
+    cmd: str,
+    eff_dir: str,
+) -> dict | None:
+    """Finds an active Release Regia owning any cloud_target referenced by cmd/eff_dir (cross-repo detection)."""
+    if not isinstance(release_regias_map, dict) or not release_regias_map:
+        return None
+    cmd_cts = hs.extract_deploy_cloud_targets(cmd, eff_dir) if eff_dir else hs.extract_explicit_project_targets(cmd)
+    if not cmd_cts:
+        return None
+    for entry in release_regias_map.values():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("status") or "ACTIVE").upper() == "CLOSED":
+            continue
+        entry_cts = {str(t).strip().lower() for t in (entry.get("cloud_targets") or []) if str(t).strip()}
+        if entry_cts and (cmd_cts & entry_cts):
             return entry
     return None
 
@@ -671,9 +722,243 @@ def _build_release_regia_deny_reason(entry: dict) -> str:
         f"God Mode Release Gatekeeper: deploy is reserved exclusively for the Release Regia {md_link}. "
         f"Do NOT deploy directly and do NOT create a new ad-hoc deploy Orchestrator. "
         f"Make a selective Git commit of only your touched files (never `git add .`) and hand off the delta "
-        f"(including any local server/ports state without auto-reload via `--deploy-env` / `--ports-manifest`) with: "
+        f"(including any local server/ports state without auto-reload via `--deploy-env` / `--ports-manifest` / `--deploy-order`) with: "
         f"`god_mode.py bridge-send --to {active_id} --kind HANDOFF --summary \"<delta>\"`."
     )
+
+
+def _find_worktree_toplevel_fast(dir_path: str) -> str:
+    if not dir_path:
+        return ""
+    try:
+        cur = os.path.normpath(os.path.realpath(os.path.expanduser(dir_path)))
+    except OSError:
+        return ""
+    if not os.path.isdir(cur):
+        cur = os.path.dirname(cur)
+    walk = cur
+    for _ in range(16):
+        ge = os.path.join(walk, ".git")
+        if os.path.isdir(ge) or os.path.isfile(ge):
+            return walk
+        parent = os.path.dirname(walk)
+        if parent == walk:
+            break
+        walk = parent
+    return ""
+
+
+def _read_git_porcelain_fast(repo_dir: str) -> tuple[set[str], set[str]]:
+    """Returns (staged_relpaths, unstaged_dirty_relpaths) in <15ms."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return set(), set()
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_dir, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=0.8,
+        )
+        if res.returncode != 0:
+            return set(), set()
+    except Exception:
+        return set(), set()
+    staged: set[str] = set()
+    unstaged: set[str] = set()
+    for raw_ln in res.stdout.splitlines():
+        ln = raw_ln.rstrip("\r\n")
+        if len(ln) < 4:
+            continue
+        x_st, y_st = ln[0], ln[1]
+        rel = ln[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        if len(rel) >= 2 and rel[0] == '"' and rel[-1] == '"':
+            rel = rel[1:-1]
+        rel = rel.replace("\\", "/").strip("/")
+        if not rel:
+            continue
+        if x_st not in (" ", "?", "!"):
+            staged.add(rel)
+        if y_st not in (" ", "?", "!"):
+            unstaged.add(rel)
+    return staged, unstaged
+
+
+def _normalize_repo_rel(raw_p: str, base_dir: str, wt_top: str) -> str:
+    s = str(raw_p or "").strip().strip("'\"")
+    if not s or s.startswith("-"):
+        return ""
+    try:
+        exp = os.path.expanduser(s)
+        abs_p = exp if os.path.isabs(exp) else os.path.join(base_dir or wt_top, exp)
+        norm_p = os.path.normpath(os.path.realpath(abs_p))
+        if wt_top and os.path.commonpath([norm_p, wt_top]) == wt_top:
+            rel = os.path.relpath(norm_p, wt_top).replace("\\", "/").strip("/")
+            return "" if rel == "." else rel
+    except (OSError, ValueError):
+        pass
+    return s.replace("\\", "/").lstrip("./").strip("/")
+
+
+def _check_high_conflict_commit_force_ask(
+    cmd: str,
+    cmd_cwd: str,
+    caller_chat_id: str,
+    matched_rr: dict,
+    reg: dict | None = None,
+    snap: dict | None = None,
+) -> dict | None:
+    """
+    When a chat other than the active Release Regia runs `git commit` in a repo with release_regia,
+    checks if staged/target files include high-conflict shared entrypoints (main.py, App.tsx, Layout.tsx,
+    rbac_modules.json, firebase.json, firestore.rules, apphosting.yaml) that are simultaneously claimed
+    by another active chat or dirty outside stage. Never blocks Changelog*.md, *TOPOGRAPHY*.md, graphify-out/*.
+    """
+    if not matched_rr or caller_chat_id == matched_rr.get("active_regia_id"):
+        return None
+    commit_ctx = hs.extract_git_commit_context(cmd, base_cwd=cmd_cwd)
+    if not commit_ctx:
+        return None
+    eff_dir = str(commit_ctx.get("effective_dir") or cmd_cwd or "").strip()
+    wt_top = _find_worktree_toplevel_fast(eff_dir)
+    if not wt_top:
+        return None
+
+    staged_porcelain, unstaged_porcelain = _read_git_porcelain_fast(wt_top)
+    chain_rels = {
+        r for r in (_normalize_repo_rel(p, eff_dir, wt_top) for p in (commit_ctx.get("staged_in_chain") or [])) if r
+    }
+    commit_arg_rels = {
+        r for r in (_normalize_repo_rel(p, eff_dir, wt_top) for p in (commit_ctx.get("commit_paths") or [])) if r
+    }
+    candidate_files = commit_arg_rels if commit_arg_rels else (staged_porcelain | chain_rels)
+    if not candidate_files:
+        return None
+
+    high_conflict_targets: list[str] = []
+    for rel_p in sorted(candidate_files):
+        if hs.is_generated_nonblocking_doc(rel_p):
+            continue
+        if os.path.basename(rel_p).lower() in hs.HIGH_CONFLICT_SHARED_ENTRYPOINTS:
+            high_conflict_targets.append(rel_p)
+    if not high_conflict_targets:
+        return None
+
+    if reg is None:
+        reg_path = _hook_path("REGISTRY_PATH", REGISTRY_PATH)
+        if os.path.isfile(reg_path):
+            try:
+                with open(reg_path, "r", encoding="utf-8") as fp:
+                    loaded = json.load(fp)
+                if isinstance(loaded, dict):
+                    reg = loaded
+            except Exception:
+                reg = {}
+        else:
+            reg = {}
+
+    repo_key = hs._fast_git_common_root(wt_top)
+    reasons_by_file: list[str] = []
+
+    # Collect sibling worktrees of the same repo to check dirty-outside-stage across worktrees
+    sibling_wts: set[str] = set()
+    for wp in (matched_rr.get("workspace_paths") or []):
+        wt_cand = _find_worktree_toplevel_fast(str(wp))
+        if wt_cand and wt_cand != wt_top and hs._fast_git_common_root(wt_cand) == repo_key:
+            sibling_wts.add(wt_cand)
+    if isinstance(snap, dict):
+        pr_entry = (snap.get("protected_repos") or {}).get(repo_key) or {}
+        for wp in (pr_entry.get("workspace_paths") or []):
+            wt_cand = _find_worktree_toplevel_fast(str(wp))
+            if wt_cand and wt_cand != wt_top:
+                sibling_wts.add(wt_cand)
+    for t_meta in ((reg or {}).get("trees") or {}).values():
+        if not isinstance(t_meta, dict) or t_meta.get("status") == "CLOSED":
+            continue
+        env_c = t_meta.get("environments") if isinstance(t_meta.get("environments"), dict) else {}
+        for raw_w in (t_meta.get("workspace_path"), env_c.get("dev_path"), env_c.get("staging_path")):
+            wt_cand = _find_worktree_toplevel_fast(str(raw_w or ""))
+            if wt_cand and wt_cand != wt_top and hs._fast_git_common_root(wt_cand) == repo_key:
+                sibling_wts.add(wt_cand)
+
+    sibling_dirty_union: set[str] = set()
+    for swt in sibling_wts:
+        st_s, un_s = _read_git_porcelain_fast(swt)
+        sibling_dirty_union.update(st_s | un_s)
+
+    nodes_map = (reg or {}).get("nodes") or {}
+    trees_map = (reg or {}).get("trees") or {}
+    now_ts = time.time()
+
+    for rel_p in high_conflict_targets:
+        base_low = os.path.basename(rel_p).lower()
+        file_hits: list[str] = []
+
+        # 1. Dirty outside stage (unstaged modifications in current worktree or dirty in sibling worktree)
+        if rel_p in unstaged_porcelain and rel_p not in chain_rels and rel_p not in commit_arg_rels:
+            file_hits.append("unstaged edits in working tree")
+        if rel_p in sibling_dirty_union:
+            file_hits.append("dirty in a sibling worktree")
+
+        # 2. Claimed via owned_paths / claims by another active chat
+        for ocid, onode in nodes_map.items():
+            if not isinstance(onode, dict) or ocid == caller_chat_id:
+                continue
+            if onode.get("status") not in ("ACTIVE", "WAITING_HUMAN", "BLOCKED"):
+                continue
+            otree = trees_map.get(str(onode.get("root_chat_id") or "")) or {}
+            if otree.get("status") == "CLOSED":
+                continue
+            ows = str(onode.get("workspace_path") or otree.get("workspace_path") or "").strip()
+            owt = _find_worktree_toplevel_fast(ows) if ows else ""
+            if owt and hs._fast_git_common_root(owt) != repo_key:
+                continue
+            raw_claims = list(onode.get("owned_paths") or []) + list(onode.get("claimed_paths") or [])
+            for raw_op in raw_claims:
+                op_rel = _normalize_repo_rel(str(raw_op), ows or wt_top, owt or wt_top)
+                if not op_rel:
+                    continue
+                if rel_p == op_rel or rel_p.startswith(op_rel + "/") or op_rel.startswith(rel_p + "/"):
+                    olbl = str(onode.get("title") or ocid[:8]).strip()
+                    file_hits.append(f"claimed by active chat '{olbl}'")
+                    break
+
+        # 3. Claimed via active tree locks
+        for t_meta in trees_map.values():
+            if not isinstance(t_meta, dict) or t_meta.get("status") == "CLOSED":
+                continue
+            for lk_key, lk_val in (t_meta.get("locks") or {}).items():
+                if not isinstance(lk_val, dict):
+                    continue
+                holder_id = str(lk_val.get("holder_chat_id") or "")
+                if not holder_id or holder_id == caller_chat_id:
+                    continue
+                hnode = nodes_map.get(holder_id) or {}
+                if hnode.get("status") in ("DONE", "ARCHIVED"):
+                    continue
+                if float(lk_val.get("expires_at") or 0.0) <= now_ts and hnode.get("status") != "WAITING_HUMAN":
+                    continue
+                res_raw = str(lk_val.get("resource") or lk_key).lower().replace("\\", "/").strip("/")
+                if res_raw in (rel_p.lower(), base_low, base_low.replace(".", "_")):
+                    hlbl = str(lk_val.get("holder_title") or holder_id[:8]).strip()
+                    file_hits.append(f"locked by '{hlbl}'")
+                    break
+
+        if file_hits:
+            reasons_by_file.append(f"'{rel_p}' ({'; '.join(file_hits)})")
+
+    if not reasons_by_file:
+        return None
+
+    return {
+        "decision": "force_ask",
+        "reason": (
+            "God Mode Release Gatekeeper: high-conflict shared entrypoint commit requires confirmation — "
+            + ", ".join(reasons_by_file)
+            + f". Coordinate with Release Regia {matched_rr.get('markdown_link') or matched_rr.get('active_regia_id')}."
+        ),
+    }
 
 
 def _resolve_live_release_regias_from_reg(reg: dict) -> dict[str, dict]:
@@ -722,20 +1007,36 @@ def _resolve_live_release_regias_from_reg(reg: dict) -> dict[str, dict]:
 
 def _check_unregistered_deploy_fast(cmd: str, cwd: str = "") -> dict | None:
     """Lockless Release Gatekeeper check for unregistered chats via runtime/protected_repos.json."""
-    deploy_info = hs.detect_deploy_command(cmd)
-    blanket_add = hs.detect_blanket_git_add(cmd)
-    if not deploy_info and not blanket_add:
+    if not cmd:
         return None
     snap = _load_protected_repos_snapshot_fast()
     rr_map = snap.get("release_regias") if isinstance(snap.get("release_regias"), dict) else {}
-    eff_cwd = hs._resolve_effective_cwd(cmd, cwd) if (cmd and cwd) else (hs._resolve_effective_cwd(cmd, "") or cwd)
-    cand_dirs = [d for d in (eff_cwd, cwd) if str(d or "").strip()]
-    matched_rr = _match_release_regia_entry(rr_map, cmd, *cand_dirs) if rr_map else None
+    prot_map = snap.get("protected_repos") if isinstance(snap.get("protected_repos"), dict) else {}
+    all_snap_prods: list[str] = []
+    for pe in prot_map.values():
+        if isinstance(pe, dict):
+            for pp in (pe.get("prod_paths") or []):
+                if str(pp or "").strip():
+                    all_snap_prods.append(str(pp).strip())
+
+    deploy_info = hs.detect_deploy_command(cmd, cwd=cwd, prod_paths=all_snap_prods)
+    blanket_add = hs.detect_blanket_git_add(cmd)
+    git_danger = hs.detect_destructive_or_prod_git(cmd, cwd=cwd)
+    has_git_commit = "commit" in cmd and hs.extract_git_commit_context(cmd, base_cwd=cwd) is not None
+
+    if not deploy_info and not blanket_add and not git_danger and not has_git_commit:
+        return None
+
+    eff_dir = str((deploy_info or {}).get("effective_dir") or hs.resolve_command_effective_dir(cmd, cwd) or cwd).strip()
+    matched_rr = _match_release_regia_entry(rr_map, cmd, cwd) if rr_map else None
 
     if deploy_info:
         if matched_rr is not None:
             return {"decision": "deny", "reason": _build_release_regia_deny_reason(matched_rr)}
-        if deploy_info.get("is_cloud_deploy"):
+        cloud_owner = _find_cloud_target_owner_entry(rr_map, cmd, eff_dir) if rr_map else None
+        if cloud_owner is not None:
+            return {"decision": "deny", "reason": _build_release_regia_deny_reason(cloud_owner)}
+        if deploy_info.get("is_cloud_deploy") or deploy_info.get("kind") == "god_mode_promote":
             return {
                 "decision": "deny",
                 "reason": (
@@ -744,14 +1045,22 @@ def _check_unregistered_deploy_fast(cmd: str, cwd: str = "") -> dict | None:
                 ),
             }
 
+    if git_danger is not None and matched_rr is not None:
+        return {"decision": "deny", "reason": _build_release_regia_deny_reason(matched_rr)}
+
     if blanket_add and matched_rr is not None:
         return {
             "decision": "force_ask",
             "reason": (
-                "God Mode Release Gatekeeper: blanket `git add .` / `-A` / `--all` detected in a repository "
+                "God Mode Release Gatekeeper: blanket `git add` / `git commit -a` detected in a repository "
                 "with an active Release Regia. Use selective staging (`git add <file1> <file2>`) to avoid mixing parallel changes."
             ),
         }
+
+    if has_git_commit and matched_rr is not None:
+        hc_hit = _check_high_conflict_commit_force_ask(cmd, cwd, "", matched_rr, reg=None, snap=snap)
+        if hc_hit is not None:
+            return hc_hit
     return None
 
 
@@ -830,7 +1139,7 @@ def _is_paused_safe_internal_cmd(cmd: str, cwd: str) -> bool:
     if idx >= len(tokens):
         return False
     script_name = os.path.basename(tokens[idx]).lower()
-    if script_name == "update_status_bar.py":
+    if script_name in ("update_status_bar.py", "reality_census_local.py"):
         return True
     if script_name == "god_mode.py" and idx + 1 < len(tokens):
         sub = tokens[idx + 1].strip().lower()
@@ -845,6 +1154,7 @@ def _is_paused_safe_internal_cmd(cmd: str, cwd: str) -> bool:
             "convoy-list",
             "refinery-check",
             "release-regia-status",
+            "reality-census",
             "ack",
         )
     return False
@@ -970,18 +1280,29 @@ def handle_pre_tool_use(payload: dict) -> dict:
         cmd = str(args.get("CommandLine") or "").strip()
         raw_cwd = str(payload.get("cwd") or "").strip()
         cmd_cwd = raw_cwd or ws_path
-        eff_cmd_cwd = hs._resolve_effective_cwd(cmd, cmd_cwd) if cmd else cmd_cwd
+        staging_path = str(env_cfg.get("staging_path") or "").strip()
         rr_live_map = _resolve_live_release_regias_from_reg(reg)
-        matched_rr = _match_release_regia_entry(
-            rr_live_map,
-            cmd,
-            *[d for d in (eff_cmd_cwd, cmd_cwd, ws_path) if d],
-        ) if rr_live_map else None
-        deploy_info = hs.detect_deploy_command(cmd)
+        deploy_info = hs.detect_deploy_command(cmd, cwd=cmd_cwd, prod_paths=prod_paths, staging_path=staging_path)
+        eff_cmd_cwd = str((deploy_info or {}).get("effective_dir") or hs.resolve_command_effective_dir(cmd, cmd_cwd) or cmd_cwd).strip()
+        matched_rr = _match_release_regia_entry(rr_live_map, cmd, cmd_cwd) if rr_live_map else None
+        cloud_owner_rr = _find_cloud_target_owner_entry(rr_live_map, cmd, eff_cmd_cwd) if (rr_live_map and matched_rr is None) else None
         blanket_add = hs.detect_blanket_git_add(cmd)
+        git_danger = hs.detect_destructive_or_prod_git(cmd, cwd=cmd_cwd)
 
-        if deploy_info and matched_rr is not None and chat_id != matched_rr["active_regia_id"]:
-            return {"decision": "deny", "reason": _build_release_regia_deny_reason(matched_rr)}
+        if deploy_info:
+            if matched_rr is not None and chat_id != matched_rr["active_regia_id"]:
+                return {"decision": "deny", "reason": _build_release_regia_deny_reason(matched_rr)}
+            if matched_rr is None and cloud_owner_rr is not None:
+                if chat_id != cloud_owner_rr["active_regia_id"]:
+                    return {"decision": "deny", "reason": _build_release_regia_deny_reason(cloud_owner_rr)}
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"God Mode Release Gatekeeper: cross-repository deploy denied on composite key (repo_key, cloud_target). "
+                        f"Release Regia {cloud_owner_rr.get('markdown_link')} is registered for '{cloud_owner_rr.get('repo_key')}', "
+                        f"NOT '{eff_cmd_cwd}'. Designate or switch to the Release Regia for that repository instead of deploying across repos."
+                    ),
+                }
 
         entity_id = str(tree_meta.get("entity_id") or node.get("entity_id") or "").strip()
         if entity_id:
@@ -1016,7 +1337,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
             if prod_deny_dir:
                 return prod_deny_dir
             if not hs._is_safe_internal_script_cmd(cmd, cwd=cmd_cwd):
-                if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd) or deploy_info is not None:
+                if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd) or deploy_info is not None or git_danger is not None:
                     return {
                         "decision": "deny",
                         "reason": (
@@ -1072,18 +1393,33 @@ def handle_pre_tool_use(payload: dict) -> dict:
                 return {
                     "decision": "deny",
                     "reason": (
-                        "God Mode Release Gatekeeper: no Release Regia is designated for this platform yet. "
+                        "God Mode Release Gatekeeper: no Release Regia is designated for this repository/cloud target tuple yet. "
                         "Designate one first via `god_mode.py init` + `god_mode.py release-regia-set --chat-id <regia_id>` before deploying."
                     ),
                 }
+            if git_danger is not None and matched_rr is not None:
+                if chat_id != matched_rr["active_regia_id"]:
+                    return {"decision": "deny", "reason": _build_release_regia_deny_reason(matched_rr)}
+                if git_danger.get("is_destructive"):
+                    return {
+                        "decision": "force_ask",
+                        "reason": (
+                            f"God Mode Release Gatekeeper: destructive Git command (`{git_danger['kind']}`) "
+                            "detected on a Release Regia repository. Confirm explicitly before proceeding."
+                        ),
+                    }
             if blanket_add and matched_rr is not None:
                 return {
                     "decision": "force_ask",
                     "reason": (
-                        "God Mode Release Gatekeeper: blanket `git add .` / `-A` / `--all` detected in a repository "
+                        "God Mode Release Gatekeeper: blanket `git add` / `git commit -a` detected in a repository "
                         "with an active Release Regia. Use selective staging (`git add <file1> <file2>`) so parallel chats' work is not mixed."
                     ),
                 }
+            if matched_rr is not None and chat_id != matched_rr["active_regia_id"]:
+                hc_hit = _check_high_conflict_commit_force_ask(cmd, cmd_cwd, chat_id, matched_rr, reg=reg)
+                if hc_hit is not None:
+                    return hc_hit
             gate_deny = hs._check_regia_commit_gate(reg, node, cmd)
             if gate_deny:
                 return gate_deny
@@ -1100,7 +1436,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
                         "via shell is forbidden in child chats."
                     ),
                 }
-            if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd) or deploy_info is not None:
+            if hs._matches_commit_or_deploy(FORBIDDEN_CHILD_GIT_DEPLOY_RX, cmd) or deploy_info is not None or git_danger is not None:
                 regia_id = str(tree_meta.get("active_regia_id") or root_id or "").strip()
                 regia_node = (reg.get("nodes") or {}).get(regia_id) or {}
                 is_cross = bool(
@@ -1238,13 +1574,13 @@ def handle_post_tool_use(payload: dict) -> dict:
         elif tname == "run_command":
             cmd = str(args.get("CommandLine") or "").strip()
             cwd = str(payload.get("cwd") or "")
-            is_safe_extra = any(cmd.startswith(pfx) for pfx in reg_lib.EXTRA_SAFE_READONLY_PREFIXES)
-            if (
-                cmd
-                and not SAFE_READONLY_CMD_RX.search(cmd)
-                and not hs._matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd)
-                and not hs._is_safe_internal_script_cmd(cmd, cwd=cwd)
-                and not is_safe_extra
+            if cmd and not hs.should_preserve_integration_verified(
+                cmd,
+                cwd=cwd,
+                artifact_dir=artifact_dir,
+                own_brain=own_brain,
+                runtime_dir=reg_lib.RUNTIME_DIR,
+                extra_safe_prefixes=reg_lib.EXTRA_SAFE_READONLY_PREFIXES,
             ):
                 should_invalidate = True
 

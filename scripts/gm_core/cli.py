@@ -13,6 +13,7 @@ from gm_core import feedback
 from gm_core import orchestrator_ops as ops
 from gm_core import orchestrator_planning as planning
 from gm_core import orchestrator_tools as tools
+import reality_census_local as reality_census
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -160,7 +161,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bsend.add_argument("--hop-count", type=int, default=0)
     p_bsend.add_argument("--artifact", dest="artifacts", action="append", default=[])
     p_bsend.add_argument("--deploy-env", choices=["local", "staging", "prod"], default=None, help="Target deployment environment context")
-    p_bsend.add_argument("--ports-manifest", default=None, help="Short string/JSON describing local ports and reload state (e.g. 8080:no-autoreload)")
+    p_bsend.add_argument("--deploy-order", default=None, help="Optional release step sequence (e.g. migrations->backend->hosting)")
+    p_bsend.add_argument("--ports-manifest", default=None, help="Short string/JSON describing local ports and reload state (e.g. port=8080,reload=false,stale_after_commit=true)")
     p_bsend.add_argument("--notify", action="store_true", help="Send a desktop notification when manual wakeup is required")
 
     p_bread = sub.add_parser("bridge-read", help="Read and consume pending cross-project bridge messages")
@@ -353,6 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rrst.add_argument("--cloud-target", default=None)
     p_rrst.add_argument("--json", action="store_true")
 
+    p_rcen = sub.add_parser("reality-census", help="Read-only <2.5s Cloud-Twin, Blast-Radius, Bridge Collision & Pre-Mortem census")
+    reality_census.add_reality_census_arguments(p_rcen)
+
     return p
 
 
@@ -410,6 +415,7 @@ def main() -> int:
         "tablet-serve": entity_director.cmd_tablet_serve,
         "release-regia-set": entity_director.cmd_release_regia_set,
         "release-regia-status": entity_director.cmd_release_regia_status,
+        "reality-census": reality_census.cmd_reality_census,
     }
     handler = dispatch.get(args.cmd)
     if handler is None:

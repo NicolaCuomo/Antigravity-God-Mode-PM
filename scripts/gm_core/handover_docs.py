@@ -354,7 +354,7 @@ def write_handover_file(
 {forb_lines}
 - Never modify `.env*` or shared manifests (`package.json`, lockfiles, `requirements.txt`, `pyproject.toml`, `tsconfig.json`, `firebase.json`): request changes from the Orchestrator.
 - Never attempt `git commit`, `git push`, `git checkout`, `git restore`, `git reset`, `git clean`, `git stash`, `git switch`, `git merge`, `git rebase`, or deploy commands from child chats: when tests on your files are green, stop and hand off immediately to the Orchestrator (`send_message` or `bridge-send`).
-- **Release Gatekeeper & Ports Manifest:** stage selectively (`git add <file1> <file2>`, never `git add .`/`-A`) and never open ad-hoc deploy Orchestrators; on release handoff via `bridge-send`, include `--deploy-env` and `--ports-manifest <port>:no-autoreload` whenever a shared local backend lacks auto-reload.
+- **Release Gatekeeper & Ports Manifest:** stage selectively (`git add <file1> <file2>`, never `git add .`/`-A`/`-u` or `git commit -a`) and never open ad-hoc deploy Orchestrators or kill pre-existing processes owned by other chats; on release handoff via `bridge-send`, include `--deploy-env`, `--deploy-order` (when sequence matters), and `--ports-manifest "port=8080,reload=false,stale_after_commit=true"` whenever a shared local backend lacks auto-reload.
 
 ## (d) Next Step, Reporting, Alerts & Rollover
 1. **First step:** {cantiere.get('first_step') or 'Inspect assigned paths and execute the initial implementation step.'}
@@ -471,7 +471,7 @@ def write_master_map(state: dict, reg: dict | None = None) -> str:
 ## Release & Deploy Gatekeeper (Regia Control Tower)
 
 - **Designated Release Regia:** {rr_line}
-- **Control Tower Protocol:** integrate workstream deltas into staging, check `release-regia-status` / `bridge-read` (`deploy_env`, `ports_manifest`) before testing shared non-autoreload backends, open targeted FE/BE/QA children only on integration conflicts or regressions, close children on green build/tests, and publish only after explicit human confirmation.
+- **Control Tower Protocol:** integrate workstream deltas into staging, check `release-regia-status` / `bridge-read` (`deploy_env`, `deploy_order`, `ports_manifest` with `reload=false` / `stale_after_commit=true`) before testing shared non-autoreload backends, open targeted FE/BE/QA children only on integration conflicts or regressions, close children on green build/tests, and publish only after explicit human confirmation.
 
 ## Workstreams
 

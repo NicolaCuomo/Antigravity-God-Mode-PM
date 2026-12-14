@@ -31,7 +31,7 @@ When the user activates **God Mode**, this chat becomes the **Primary Orchestrat
 ## 2. 3-Level Hook Boundaries (`allow` / `force_ask` / `deny`)
 
 - **3-Level Boundaries (`PreToolUse`):** `"deny"` blocks Director repo edits/spawns, locked `deploy` gates, non-Release-Regia or undesignated deploys, writes outside `owned_paths`/`prod_paths`, `.env*`/secret leaks, shared manifests, and child mutative Git (plus coding-child `git add .`); `"force_ask"` guards `protected_repos.json`, blanket `git add .`, ambiguous child shell, and PreToolUse fallback; `"allow"` covers verified `owned_paths` and safe read-only/test runs.
-- **Release & Deploy Gatekeeper (`release-regia-set`):** Operational chats work isolated (worktrees/branches, selective `git add <file>`, never `git add .`), never deploy directly or open ad-hoc deploy Orchestrators, and hand off deltas via `bridge-send` (including `--deploy-env` + `--ports-manifest` for shared non-autoreload local servers) to the single Platform Release Regia. The Release Regia acts as a Control Tower (never builds long features from scratch): integrates into staging, spawns targeted FE/BE/QA children only on conflicts/regressions, closes children on green `verify-integration`, and publishes after human confirmation.
+- **Release & Deploy Gatekeeper (`release-regia-set`):** Bound to composite `(repo_key, cloud_target)` (never cross-authorizing another repo sharing `--project`). Operational chats stage selectively (`git add <file>`, never `git add .`/`-A`/`-u` or `git commit -a`), never kill pre-existing processes owned by sibling chats, never deploy directly or open ad-hoc deploy Orchestrators, and hand off deltas via `bridge-send` (`--deploy-env`, `--deploy-order`, `--ports-manifest "port=8080,reload=false,stale_after_commit=true"`) to the single Platform Release Regia. Before risky/red-zone proposals or releases, run `reality-census` (`cto-sesto-senso`). The Release Regia acts as a Control Tower: integrates into staging, spawns targeted FE/BE/QA children only on conflicts/regressions, closes children on green `verify-integration`, and publishes after human confirmation.
 
 ## 3. Status Bar, `CARTELLA SPOSTATA` & Context Rollover
 
@@ -58,7 +58,8 @@ python3 scripts/god_mode.py active-links --live-titles
 python3 scripts/god_mode.py rollover --state-dir "<ARTIFACT_DIR>/gm_<name>" --workstream "<slug>"
 python3 scripts/god_mode.py done --chat-id "<id>" --summary "<result>"
 python3 scripts/god_mode.py verify-integration --command "<test_cmd>"
+python3 scripts/god_mode.py reality-census --repo "<repo_path>" --files "<file1>" --ollama-premortem --json
 python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" [--cloud-target "<proj_id>"]
 python3 scripts/god_mode.py release-regia-status --json
-python3 scripts/god_mode.py bridge-send --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --ports-manifest "8080:no-autoreload"
+python3 scripts/god_mode.py bridge-send --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --deploy-order "api->web" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
 ```

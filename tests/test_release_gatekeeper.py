@@ -614,6 +614,447 @@ class ReleaseGatekeeperTestSuite(unittest.TestCase):
         })).read_text(encoding="utf-8")
         self.assertIn("Release & Deploy Gatekeeper", map_txt)
         self.assertIn("ports_manifest", map_txt)
+        self.assertIn("reload=false", c_txt)
+        self.assertIn("stale_after_commit=true", c_txt)
+
+    def test_07_subshell_double_quote_interception_inline_code_and_zero_false_positives(self) -> None:
+        ws = self.base / "repo_parser"
+        self._init_git_repo(ws)
+        (ws / ".firebaserc").write_text(json.dumps({"projects": {"default": "demo-parser-cloud"}}), encoding="utf-8")
+        self._init_tree("parser", "Parser App", "orch-parser-1", ws, "proj-p")
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        reg["nodes"]["child-parser-1"] = {
+            "chat_id": "child-parser-1",
+            "root_chat_id": "orch-parser-1",
+            "role": "cantiere",
+            "domain": "backend",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+            "owned_paths": ["src"],
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-parser-1", "--json"])
+
+        # 1. CRITICAL: $() and backticks inside double-quoted descriptive flags MUST be blocked!
+        subshell_bypasses = [
+            'python3 scripts/god_mode.py bridge-send --to orch-parser-1 --summary "$(firebase deploy)"',
+            'git commit -m "$(gcloud run deploy api-svc --source .)"',
+            'echo "`wrangler publish`"',
+            'python3 scripts/god_mode.py spawn-child --notes "$(echo "$(terraform apply -auto-approve)")"',
+            'echo "hello"\nfirebase deploy --only hosting',
+            "python3 -c \"import subprocess; subprocess.run(['firebase', 'deploy'])\"",
+            "python -c \"import os; os.system('./deploy_cloud_run.sh')\"",
+            "node -e \"require('child_process').execSync('gcloud run deploy api')\"",
+            "python3 -c \"import os; os.system('firebase deploy')\" --dry-run",
+        ]
+        for actor in ("unreg-parser-99", "child-parser-1"):
+            for bad_cmd in subshell_bypasses:
+                res = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(ws),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}},
+                })
+                self.assertEqual(res["decision"], "deny", f"Bypass NOT blocked for {actor}: {bad_cmd} -> {res}")
+
+        # 2. Descriptive flags, single-quoted non-expanded literals, read-only & syntax checks -> ZERO false positives
+        safe_commands = [
+            'python3 scripts/god_mode.py spawn-child --notes "preparare firebase deploy e git commit"',
+            "git commit -m '$(gcloud run deploy not-expanded-in-single-quotes)'",
+            'git commit -m "blocco firebase deploy -a"',
+            "bash -n deploy_cloud_run.sh",
+            "sh -n scripts/release_prod.sh",
+            "zsh -n automations/publish_live.sh",
+            "git diff deploy_cloud_run.sh",
+            "git log -n 3 -- deploy_cloud_run.sh",
+            "git show HEAD:README.md",
+            "git status",
+            'grep "firebase deploy" README.md',
+            'rg "gcloud run deploy" README.md',
+            "firebase deploy --help",
+            "./deploy_cloud_run.sh --dry-run",
+            'python3 scripts/update_status_bar.py --nota "preparare firebase deploy"',
+        ]
+        for safe_cmd in safe_commands:
+            res_unreg = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "unreg-parser-99",
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
+            })
+            self.assertEqual(res_unreg["decision"], "allow", f"False positive for unreg on: {safe_cmd} -> {res_unreg}")
+
+    def test_08_cd_tracking_and_composite_key_blocks_cross_repo_shared_cloud_target(self) -> None:
+        repo_a = self.base / "repo_twin_a"
+        repo_b = self.base / "repo_twin_b"
+        repo_no_fb = self.base / "repo_no_fb"
+        self._init_git_repo(repo_a)
+        self._init_git_repo(repo_b)
+        self._init_git_repo(repo_no_fb)
+
+        (repo_a / ".firebaserc").write_text(json.dumps({"projects": {"default": "shared-gcp-x"}}), encoding="utf-8")
+        (repo_b / ".firebaserc").write_text(json.dumps({"projects": {"default": "shared-gcp-x"}}), encoding="utf-8")
+        deep_sub_a = repo_a / "packages" / "api" / "src" / "handlers" / "v2" / "sub"
+        deep_sub_a.mkdir(parents=True, exist_ok=True)
+
+        self._init_tree("twina", "Twin A", "orch-twin-a", repo_a, "proj-ta")
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-twin-a", "--json"])
+
+        # Deep subfolder inside Repo_A without local .firebaserc walks up to Repo_A root -> ALLOWED for orch-twin-a
+        res_deep_a = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-twin-a",
+            "cwd": str(deep_sub_a),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "firebase deploy --only functions"}},
+        })
+        self.assertEqual(res_deep_a["decision"], "allow", res_deep_a)
+
+        # CRITICAL: orch-twin-a is authorized ONLY for (Repo_A, shared-gcp-x).
+        # Deploying from Repo_B via cd / --prefix / --project-dir or targeting a foreign --project MUST BE DENIED!
+        cross_repo_or_foreign_cmds = [
+            f"cd {repo_b} && firebase deploy --project shared-gcp-x",
+            f"cd {repo_b}; firebase deploy --only hosting",
+            f"npm --prefix {repo_b} run deploy",
+            f"firebase --project-dir {repo_b} deploy --project shared-gcp-x",
+            f"cd {repo_no_fb} && ./deploy_prod.sh",
+            "firebase deploy --project foreign-unregistered-gcp",
+        ]
+        for cross_cmd in cross_repo_or_foreign_cmds:
+            res_cross = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-twin-a",
+                "cwd": str(repo_a),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cross_cmd}},
+            })
+            self.assertEqual(res_cross["decision"], "deny", f"Expected composite-key deny for orch-twin-a on: {cross_cmd}")
+
+        # Verify _match_release_regia_entry directly returns None on Repo_B even with shared-gcp-x
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        rr_live = god_mode_hook._resolve_live_release_regias_from_reg(reg)
+        self.assertIsNone(
+            god_mode_hook._match_release_regia_entry(
+                rr_live,
+                f"cd {repo_b} && firebase deploy --project shared-gcp-x",
+                str(repo_a),
+            )
+        )
+
+    def test_09_complete_cloud_mutators_promote_staging_vs_prod_and_safe_dev_allowlist(self) -> None:
+        repo_dev = self.base / "app_dev"
+        repo_stg = self.base / "app-staging"
+        repo_prod = self.base / "app_prod"
+        for d in (repo_dev, repo_stg, repo_prod):
+            self._init_git_repo(d)
+            (d / ".firebaserc").write_text(json.dumps({"projects": {"default": "demo-full-cloud"}}), encoding="utf-8")
+
+        st_prod = self._init_tree("fullprod", "Full Prod", "orch-full-prod", repo_prod, "proj-fp")
+        self._run_gm_json([
+            "env-init",
+            "--state-dir", str(st_prod),
+            "--mode", "3-tier",
+            "--dev-path", str(repo_dev),
+            "--staging-path", str(repo_stg),
+            "--prod-paths", str(repo_prod),
+            "--apply",
+        ])
+        self._init_tree("fulldev", "Full Dev Orch", "orch-full-dev", repo_dev, "proj-fd")
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        reg["nodes"]["child-dev-1"] = {
+            "chat_id": "child-dev-1",
+            "root_chat_id": "orch-full-dev",
+            "role": "cantiere",
+            "domain": "backend",
+            "status": "ACTIVE",
+            "workspace_path": str(repo_dev),
+            "owned_paths": ["src"],
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-full-prod", "--json"])
+
+        mutating_cloud_cmds = [
+            "npx " + "firebase-tools" + "@latest deploy",
+            "pnpx wrangler publish",
+            "yarn dlx vercel --prod",
+            "pnpm dlx netlify deploy",
+            "yarn firebase hosting:channel:deploy preview-branch",
+            "pnpm firebase hosting:clone src:live dst:live",
+            "env CI=1 sudo /opt/homebrew/bin/firebase hosting:disable",
+            "firebase apphosting:backends:create",
+            "firebase apphosting:backends:delete",
+            "firebase apphosting:rollouts:create",
+            "firebase apphosting:secrets:set API_SECRET",
+            "firebase functions:delete legacyFn",
+            "firebase functions:secrets:destroy API_SECRET",
+            "firebase functions:config:set app.mode=prod",
+            "firebase firestore:delete --all-collections",
+            "/usr/local/bin/gcloud builds submit --tag gcr.io/demo/api",
+            "gcloud run services update api --concurrency=80",
+            "gcloud run services update-traffic api --to-latest",
+            "gcloud run services delete api",
+            "gcloud run jobs create sync-job --image gcr.io/demo/job",
+            "gcloud run jobs execute sync-job --wait",
+            "gcloud functions delete myFn",
+            "gcloud scheduler jobs run nightly-cron",
+            "gcloud scheduler jobs pause nightly-cron",
+            "gcloud secrets create my-sec",
+            "gcloud secrets versions add my-sec --data-file=/tmp/sec",
+            "gcloud projects add-iam-policy-binding demo-full-cloud --member=allUsers --role=roles/viewer",
+            "gcloud run services remove-iam-policy-binding api --member=allUsers --role=roles/run.invoker",
+            "docker push gcr.io/demo-full-cloud/api:v2",
+            "terraform apply -auto-approve",
+            "terraform destroy",
+            "vercel",
+            "netlify deploy --dir=dist",
+            "./automations/new_lead_pipeline/deploy_presales_live.sh",
+            "microservices/auth/deploy.sh",
+            "bash scripts/release_v2.sh",
+            "zsh scripts/publish_static.sh",
+            "python3 scripts/deploy_workers.py",
+            "launchctl kickstart -k system/com.example.daemon",
+        ]
+        for bad_cmd in mutating_cloud_cmds:
+            for actor in ("unreg-99", "child-dev-1", "orch-full-dev"):
+                res = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_dev),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}},
+                })
+                self.assertEqual(res["decision"], "deny", f"Expected deny for {actor} on '{bad_cmd}' -> {res}")
+
+        # promote --apply to local STAGING worktree is ALLOWED for dev *0 Orchestrator,
+        # while promote --apply to PROD path is DENIED outside Release Regia!
+        promote_to_stg = (
+            f"python3 {SCRIPTS_DIR / 'god_mode.py'} promote "
+            f"--source {repo_dev} --target {repo_stg} --version v2.1.0 --apply"
+        )
+        res_stg = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-full-dev",
+            "cwd": str(repo_dev),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_to_stg}},
+        })
+        self.assertEqual(res_stg["decision"], "allow", res_stg)
+
+        promote_to_prod = (
+            f"python3 {SCRIPTS_DIR / 'god_mode.py'} promote "
+            f"--source {repo_stg} --target {repo_prod} --version v2.1.0 --apply"
+        )
+        res_prod_rival = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-full-dev",
+            "cwd": str(repo_dev),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_to_prod}},
+        })
+        self.assertEqual(res_prod_rival["decision"], "deny", res_prod_rival)
+
+        # Safe local dev allowlist MUST be allowed across unregistered, *0 Regia, AND *1 child chat
+        safe_dev_cmds = [
+            "npm run build",
+            "npm run preview",
+            "npm --prefix frontend run build",
+            "npm --prefix frontend run preview",
+            "firebase emulators:start --only firestore,functions",
+            'firebase emulators:exec "pytest"',
+            "firebase hosting:channel:list",
+            "firebase projects:list",
+            "docker build -t local-app .",
+            "docker compose up -d",
+            "docker compose down",
+            "docker compose ps",
+            "docker compose logs",
+            "pytest -q",
+            "python3 -m unittest discover -s tests",
+            "npx playwright test",
+            "python3 scripts/pre_deploy_check.py",
+            "bash -n scripts/deploy_safe.sh",
+            'gcloud logging read "severity>=ERROR" --limit=5',
+            "gcloud secrets list",
+            "gcloud run jobs executions list --job=sync-job",
+            "gcloud run jobs executions describe sync-job-001",
+            "uvicorn src.app:app --host 127.0.0.1 --port 8000",
+            "launchctl kickstart -k gui/501/com.demo.localagent",
+            "launchctl kickstart -k gui/$(id -u)/com.demo.localagent",
+        ]
+        for safe_cmd in safe_dev_cmds:
+            for actor in ("unreg-99", "orch-full-dev", "child-dev-1"):
+                res_s = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_dev),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
+                })
+                self.assertEqual(res_s["decision"], "allow", f"Safe dev cmd blocked for {actor}: '{safe_cmd}' -> {res_s}")
+
+    def test_10_selective_git_destructive_git_integration_verified_and_high_conflict_force_ask(self) -> None:
+        ws = self.base / "repo_git_guards"
+        self._init_git_repo(ws)
+        (ws / "src").mkdir(parents=True, exist_ok=True)
+        (ws / "src" / "main.py").write_text("app = 1\n", encoding="utf-8")
+        (ws / "src" / "feature.py").write_text("feat = 1\n", encoding="utf-8")
+        (ws / "Changelog.md").write_text("# Changelog\n", encoding="utf-8")
+        (ws / "PROJECT_TOPOGRAPHY.md").write_text("# Topography\n", encoding="utf-8")
+        (ws / "graphify-out").mkdir(parents=True, exist_ok=True)
+        (ws / "graphify-out" / "graph.json").write_text("{}\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(ws), "add", "src/main.py", "src/feature.py", "Changelog.md", "PROJECT_TOPOGRAPHY.md", "graphify-out/graph.json"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(["git", "-C", str(ws), "commit", "-m", "seed files"], check=True, capture_output=True)
+
+        self._init_tree("gitmain", "Git Main", "orch-git-rr", ws, "proj-gm")
+        self._init_tree("gitsis", "Git Sister", "orch-git-sister", ws, "proj-gs")
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        reg["nodes"]["child-coding-git"] = {
+            "chat_id": "child-coding-git",
+            "root_chat_id": "orch-git-rr",
+            "role": "cantiere",
+            "domain": "backend",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+            "owned_paths": ["src/main.py"],
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-git-rr", "--json"])
+
+        # 1. Blanket git add (-u / --update) & git commit (-a / -am / -sam / --all / -o .) caught
+        for blanket_git in (
+            "git add -u",
+            "git add --update",
+            'git commit -a -m "wip"',
+            'git commit -am "wip"',
+            'git commit -sam "wip"',
+            'git commit --all -m "wip"',
+            'git commit -o . -m "wip"',
+        ):
+            self.assertEqual(
+                god_mode_hook.handle_pre_tool_use({
+                    "conversationId": "child-coding-git",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": blanket_git}},
+                })["decision"],
+                "deny",
+                blanket_git,
+            )
+            for actor in ("orch-git-sister", "unreg-git-chat"):
+                self.assertEqual(
+                    god_mode_hook.handle_pre_tool_use({
+                        "conversationId": actor,
+                        "cwd": str(ws),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": blanket_git}},
+                    })["decision"],
+                    "force_ask",
+                    f"{actor}: {blanket_git}",
+                )
+
+        # Explicit file staging MUST NEVER be blocked
+        for explicit_add in ("git add ./config.py", "git add tests/test_*.py", "git add src/app.py"):
+            for actor in ("orch-git-rr", "orch-git-sister", "unreg-git-chat"):
+                self.assertEqual(
+                    god_mode_hook.handle_pre_tool_use({
+                        "conversationId": actor,
+                        "cwd": str(ws),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": explicit_add}},
+                    })["decision"],
+                    "allow",
+                )
+
+        # 2. Destructive Git & push to production branches outside Release Regia -> DENY
+        for danger_git in (
+            "git push --force origin feat/x",
+            "git push -f origin feat/x",
+            "git push --force-with-lease origin feat/x",
+            "git reset --hard HEAD~1",
+            "git push origin main",
+            "git push origin HEAD:production",
+        ):
+            for actor in ("child-coding-git", "orch-git-sister", "unreg-git-chat"):
+                res_d = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(ws),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": danger_git}},
+                })
+                self.assertEqual(res_d["decision"], "deny", f"Expected deny for {actor} on '{danger_git}'")
+
+        # 3. High-conflict shared entrypoint (src/main.py claimed by child-coding-git) triggers force_ask for non-RR commit
+        (ws / "src" / "main.py").write_text("app = 2\n", encoding="utf-8")
+        res_hc_sister = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-git-sister",
+            "cwd": str(ws),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'git add src/main.py && git commit -m "touch main"'}},
+        })
+        self.assertEqual(res_hc_sister["decision"], "force_ask", res_hc_sister)
+        self.assertIn("main.py", res_hc_sister["reason"])
+        (ws / "src" / "main.py").write_text("app = 1\n", encoding="utf-8")
+
+        # Generated files (Changelog*.md, *TOPOGRAPHY*.md, graphify-out/*) & unclaimed normal files NEVER get force_ask
+        (ws / "Changelog.md").write_text("# Changelog\n- Entry\n", encoding="utf-8")
+        (ws / "PROJECT_TOPOGRAPHY.md").write_text("# Topography\n- Synced\n", encoding="utf-8")
+        (ws / "graphify-out" / "graph.json").write_text('{"nodes":[]}\n', encoding="utf-8")
+        (ws / "src" / "feature.py").write_text("feat = 2\n", encoding="utf-8")
+        non_blocking_commit = (
+            'git add Changelog.md PROJECT_TOPOGRAPHY.md graphify-out/graph.json src/feature.py '
+            '&& git commit -m "chore: update generated docs and feature"'
+        )
+        for actor in ("orch-git-sister", "unreg-git-chat"):
+            res_nb = god_mode_hook.handle_pre_tool_use({
+                "conversationId": actor,
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": non_blocking_commit}},
+            })
+            self.assertEqual(res_nb["decision"], "allow", f"Unexpected block on generated/unclaimed files for {actor}: {res_nb}")
+
+        # 4. PostToolUse preserves integration_verified_at across update_status_bar.py, git add <files>, git status/diff
+        self._run_gm_json(["done", "--chat-id", "child-coding-git", "--no-archive"])
+        self._run_gm_json(["verify-integration", "--root-id", "orch-git-rr"])
+        for harmless_post_cmd in (
+            f'python3 "{SCRIPTS_DIR / "update_status_bar.py"}" --out "{self.base / "bar.html"}" --nota "ready"',
+            "git status && git diff",
+            "git add src/feature.py Changelog.md",
+            f'cd "{ws}" && git log -n 2',
+        ):
+            god_mode_hook.handle_post_tool_use({
+                "conversationId": "orch-git-rr",
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": harmless_post_cmd}},
+            })
+        reg_post = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertIsNotNone(reg_post["trees"]["orch-git-rr"]["integration_verified_at"])
+        res_commit_rr = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-git-rr",
+            "cwd": str(ws),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "release commit"'}},
+        })
+        self.assertEqual(res_commit_rr["decision"], "allow", res_commit_rr)
+
+    def test_11_bridge_send_deploy_order_and_structured_ports_manifest(self) -> None:
+        ws = self.base / "repo_do"
+        self._init_tree("do", "Deploy Order App", "orch-do-1", ws, "proj-do1")
+        self._init_tree("dosrc", "Sender DO", "orch-do-src", self.base / "repo_dosrc", "proj-do2")
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-do-1", "--cloud-target", "do-cloud", "--json"])
+
+        rc_bs, bs_out = self._run_gm_json([
+            "bridge-send",
+            "--from", "orch-do-src",
+            "--to", "orch-do-1",
+            "--kind", "HANDOFF",
+            "--summary", "Schema + API delta ready",
+            "--deploy-env", "staging",
+            "--deploy-order", "migrations->functions->hosting",
+            "--ports-manifest", "port=8080,reload=false,stale_after_commit=true",
+        ])
+        self.assertEqual(rc_bs, 0)
+        self.assertEqual(bs_out["deploy_order"], "migrations->functions->hosting")
+        self.assertEqual(bs_out["ports_manifest"], "port=8080,reload=false,stale_after_commit=true")
+        md_txt = Path(bs_out["md_path"]).read_text(encoding="utf-8")
+        self.assertIn("Deploy order: `migrations->functions->hosting`", md_txt)
+        self.assertIn("reload=false,stale_after_commit=true", md_txt)
+
+        _, st_out = self._run_gm_json(["release-regia-status", "--cloud-target", "do-cloud", "--json"])
+        inbox_item = st_out["release_regias"][0]["unread_inbox"][0]
+        self.assertEqual(inbox_item["deploy_order"], "migrations->functions->hosting")
+
+        pre_inv = god_mode_hook.handle_pre_invocation({
+            "conversationId": "orch-do-1",
+            "invocationNum": 1,
+            "modelName": "gemini-pro",
+        })
+        sys_msg = pre_inv["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("deploy_order=migrations->functions->hosting", sys_msg)
+        self.assertIn("ports_manifest=port=8080,reload=false,stale_after_commit=true", sys_msg)
 
 
 if __name__ == "__main__":
