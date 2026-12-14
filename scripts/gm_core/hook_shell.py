@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shell parsing, prod_paths perimeter, secret read/write detection, and safe command classifiers."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -282,7 +283,9 @@ def _extract_shell_write_targets(cmd: str, cwd: str, ws_path: str = "") -> list[
 
 def _check_regia_commit_gate(reg: dict, node: dict, cmd: str) -> dict | None:
     """Blocks git commit/deploy in Orchestrator while coding child chats remain open or unverified."""
-    if not _matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd):
+    deploy_info = detect_deploy_command(cmd)
+    is_cloud_deploy = bool(deploy_info and deploy_info.get("is_cloud_deploy"))
+    if not _matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd) and not is_cloud_deploy:
         return None
     reg_lib = _get_reg_lib()
     root_id = node.get("root_chat_id") or node["chat_id"]
@@ -316,6 +319,374 @@ def _check_regia_commit_gate(reg: dict, node: dict, cmd: str) -> dict | None:
             ),
         }
     return None
+
+
+_DEPLOY_SCRIPT_NAME_RX = re.compile(r"^deploy(?:[._-].*)?\.(?:sh|bash|zsh|py)$", re.IGNORECASE)
+
+
+def _fast_git_common_root(path: str | None) -> str:
+    """Lockless, subprocess-free Git common repo root resolver (<0.2 ms)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    try:
+        real_p = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
+    except OSError:
+        return ""
+    cur = real_p if os.path.isdir(real_p) else os.path.dirname(real_p)
+    while cur and not os.path.isdir(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+    walk = cur
+    for _ in range(16):
+        git_entry = os.path.join(walk, ".git")
+        if os.path.isdir(git_entry):
+            return os.path.normpath(os.path.realpath(walk))
+        if os.path.isfile(git_entry):
+            try:
+                with open(git_entry, "r", encoding="utf-8", errors="ignore") as fp:
+                    first_line = fp.readline().strip()
+                if first_line.lower().startswith("gitdir:"):
+                    gd_raw = first_line.split(":", 1)[1].strip()
+                    gd_abs = gd_raw if os.path.isabs(gd_raw) else os.path.join(walk, gd_raw)
+                    gd_real = os.path.normpath(os.path.realpath(gd_abs))
+                    cdir_file = os.path.join(gd_real, "commondir")
+                    if os.path.isfile(cdir_file):
+                        with open(cdir_file, "r", encoding="utf-8", errors="ignore") as cfp:
+                            rel_common = cfp.readline().strip()
+                        if rel_common:
+                            common_abs = rel_common if os.path.isabs(rel_common) else os.path.join(gd_real, rel_common)
+                            common_norm = os.path.normpath(os.path.realpath(common_abs))
+                            if os.path.basename(common_norm) == ".git":
+                                return os.path.dirname(common_norm)
+                            return common_norm
+                    if os.path.basename(gd_real) == ".git":
+                        return os.path.dirname(gd_real)
+            except OSError:
+                pass
+            return os.path.normpath(os.path.realpath(walk))
+        parent = os.path.dirname(walk)
+        if parent == walk:
+            break
+        walk = parent
+    return cur
+
+
+def _extract_cloud_targets_single_dir(dir_path: str) -> list[str]:
+    """Reads non-secret Firebase project/site IDs from .firebaserc and firebase.json in one directory."""
+    if not dir_path or not os.path.isdir(dir_path):
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: object) -> None:
+        if not isinstance(val, str):
+            return
+        clean = val.strip().lower()
+        if clean and clean not in seen and not clean.startswith("$"):
+            seen.add(clean)
+            found.append(clean)
+
+    fb_rc = os.path.join(dir_path, ".firebaserc")
+    if os.path.isfile(fb_rc):
+        try:
+            with open(fb_rc, "r", encoding="utf-8", errors="ignore") as fp:
+                data = json.load(fp)
+            if isinstance(data, dict):
+                projects = data.get("projects")
+                if isinstance(projects, dict):
+                    for val in projects.values():
+                        _add(val)
+                targets = data.get("targets")
+                if isinstance(targets, dict):
+                    for proj_k in targets.keys():
+                        _add(proj_k)
+        except Exception:
+            pass
+
+    fb_json = os.path.join(dir_path, "firebase.json")
+    if os.path.isfile(fb_json):
+        try:
+            with open(fb_json, "r", encoding="utf-8", errors="ignore") as fp:
+                data = json.load(fp)
+            if isinstance(data, dict):
+                _add(data.get("project"))
+                hosting = data.get("hosting")
+                hosting_items = hosting if isinstance(hosting, list) else ([hosting] if isinstance(hosting, dict) else [])
+                for item in hosting_items:
+                    if isinstance(item, dict):
+                        _add(item.get("site"))
+        except Exception:
+            pass
+
+    return found
+
+
+def extract_cloud_targets_from_dir(dir_path: str | None, *, stop_at: str | None = None) -> list[str]:
+    """Collects non-secret cloud project/target names from dir_path (walking up safely within repo root)."""
+    raw = str(dir_path or "").strip()
+    if not raw:
+        return []
+    try:
+        cur = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
+    except OSError:
+        return []
+    if not os.path.isdir(cur):
+        cur = os.path.dirname(cur)
+    if not cur or not os.path.isdir(cur):
+        return []
+
+    git_root = _fast_git_common_root(cur)
+    stop_norm = ""
+    if stop_at:
+        try:
+            stop_norm = os.path.normpath(os.path.realpath(os.path.expanduser(stop_at)))
+        except OSError:
+            stop_norm = ""
+
+    found: list[str] = []
+    seen: set[str] = set()
+    walk = cur
+    for depth in range(5):
+        for t in _extract_cloud_targets_single_dir(walk):
+            if t not in seen:
+                seen.add(t)
+                found.append(t)
+        if stop_norm and walk == stop_norm:
+            break
+        if git_root and walk == git_root:
+            break
+        if not git_root and not stop_norm and depth >= 1:
+            break
+        parent = os.path.dirname(walk)
+        if parent == walk:
+            break
+        walk = parent
+    return found
+
+
+def _strip_wrapper_tokens(seg: list[str]) -> list[str]:
+    """Strips leading env assignments and transparent command wrappers (env, command, nohup, time, npx, bunx)."""
+    idx = 0
+    while idx < len(seg):
+        tok = seg[idx]
+        if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            idx += 1
+            continue
+        base = os.path.basename(tok.replace("\\", "/")).lower()
+        if base in ("env", "command", "nohup", "time"):
+            idx += 1
+            while idx < len(seg) and seg[idx].startswith("-"):
+                idx += 1
+            continue
+        if base in ("npx", "bunx"):
+            idx += 1
+            while idx < len(seg) and seg[idx].startswith("-"):
+                if seg[idx] in ("-p", "--package") and idx + 1 < len(seg):
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+        break
+    return seg[idx:]
+
+
+def _extract_project_flags_from_tokens(tokens: list[str], allow_short_p: bool = False) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        low = tok.lower()
+        if low.startswith("--project="):
+            val = tok.split("=", 1)[1].strip().strip("'\"").lower()
+            if val and not val.startswith("$"):
+                out.append(val)
+        elif low == "--project" and i + 1 < len(tokens):
+            val = tokens[i + 1].strip().strip("'\"").lower()
+            if val and not val.startswith("$"):
+                out.append(val)
+            i += 2
+            continue
+        elif allow_short_p and tok == "-P" and i + 1 < len(tokens):
+            val = tokens[i + 1].strip().strip("'\"").lower()
+            if val and not val.startswith("$"):
+                out.append(val)
+            i += 2
+            continue
+        i += 1
+    return out
+
+
+def detect_deploy_command(cmd: str, _depth: int = 0) -> dict | None:
+    """Detects cloud deploys, deploy wrapper scripts/npm scripts, and god_mode.py promote --apply."""
+    if not cmd or _depth > 2:
+        return None
+    for raw_seg in _split_shell_segments(cmd):
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        raw_cmd = seg[0]
+        verb = os.path.basename(raw_cmd.replace("\\", "/")).lower()
+        rest = seg[1:]
+        non_flags = [t for t in rest if not t.startswith("-")]
+        first_sub = non_flags[0].lower() if non_flags else ""
+        second_sub = non_flags[1].lower() if len(non_flags) > 1 else ""
+
+        if verb == "firebase" and first_sub == "deploy":
+            return {
+                "kind": "firebase_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest, allow_short_p=True),
+            }
+        if verb == "gcloud" and (first_sub, second_sub) in (("run", "deploy"), ("functions", "deploy")):
+            return {
+                "kind": f"gcloud_{first_sub}_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb == "wrangler" and first_sub == "deploy":
+            return {
+                "kind": "wrangler_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb == "vercel" and (first_sub == "deploy" or "--prod" in rest):
+            return {
+                "kind": "vercel_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb == "netlify" and first_sub == "deploy" and "--prod" in rest:
+            return {
+                "kind": "netlify_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb == "npm" and first_sub == "run" and second_sub.startswith("deploy"):
+            return {
+                "kind": "npm_run_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb in ("pnpm", "yarn") and (
+            first_sub.startswith("deploy") or (first_sub == "run" and second_sub.startswith("deploy"))
+        ):
+            return {
+                "kind": f"{verb}_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if verb == "make" and any(t.lower().startswith("deploy") for t in non_flags):
+            return {
+                "kind": "make_deploy",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest),
+            }
+        if _DEPLOY_SCRIPT_NAME_RX.match(verb):
+            return {
+                "kind": "deploy_script",
+                "is_cloud_deploy": True,
+                "project_args": _extract_project_flags_from_tokens(rest, allow_short_p=True),
+            }
+        if verb in ("bash", "sh", "zsh"):
+            for i, tok in enumerate(rest):
+                if tok == "-c" and i + 1 < len(rest):
+                    inner = detect_deploy_command(rest[i + 1], _depth=_depth + 1)
+                    if inner:
+                        return inner
+                    break
+                if not tok.startswith("-"):
+                    s_base = os.path.basename(tok.replace("\\", "/")).lower()
+                    if _DEPLOY_SCRIPT_NAME_RX.match(s_base):
+                        return {
+                            "kind": "deploy_script",
+                            "is_cloud_deploy": True,
+                            "project_args": _extract_project_flags_from_tokens(rest[i + 1:], allow_short_p=True),
+                        }
+                    break
+        if verb in ("python", "python3") or verb.startswith("python3."):
+            idx = 0
+            while idx < len(rest) and rest[idx].startswith("-"):
+                if rest[idx] in ("-m", "-c"):
+                    idx = len(rest)
+                    break
+                idx += 1
+            if idx < len(rest):
+                s_base = os.path.basename(rest[idx].replace("\\", "/")).lower()
+                if s_base == "god_mode.py":
+                    rem = rest[idx + 1:]
+                    sub = next((t.lower() for t in rem if not t.startswith("-")), "")
+                    if sub == "promote" and "--apply" in rem:
+                        return {
+                            "kind": "god_mode_promote",
+                            "is_cloud_deploy": False,
+                            "project_args": [],
+                        }
+                elif _DEPLOY_SCRIPT_NAME_RX.match(s_base):
+                    return {
+                        "kind": "deploy_script",
+                        "is_cloud_deploy": True,
+                        "project_args": _extract_project_flags_from_tokens(rest[idx + 1:]),
+                    }
+    return None
+
+
+def extract_deploy_cloud_targets(cmd: str, *candidate_dirs: str) -> set[str]:
+    """Extracts normalized cloud target IDs from command flags and .firebaserc/firebase.json."""
+    targets: set[str] = set()
+    deploy_info = detect_deploy_command(cmd)
+    if deploy_info:
+        for p in deploy_info.get("project_args") or []:
+            if str(p or "").strip():
+                targets.add(str(p).strip().lower())
+    for seg in _split_shell_segments(cmd):
+        for p in _extract_project_flags_from_tokens(seg, allow_short_p=False):
+            if p:
+                targets.add(p)
+    for d in candidate_dirs:
+        if d:
+            targets.update(extract_cloud_targets_from_dir(d))
+    return targets
+
+
+def detect_blanket_git_add(cmd: str) -> bool:
+    """Detects blanket 'git add .' / 'git add -A' / 'git add --all' / 'git add *' commands."""
+    if not cmd:
+        return False
+    for raw_seg in _split_shell_segments(cmd):
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        if os.path.basename(seg[0].replace("\\", "/")).lower() != "git":
+            continue
+        i = 1
+        subcmd = ""
+        while i < len(seg):
+            tok = seg[i]
+            if tok in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(seg):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            subcmd = tok.lower()
+            i += 1
+            break
+        if subcmd != "add":
+            continue
+        add_args = seg[i:]
+        for tok in add_args:
+            if tok == "--":
+                continue
+            if tok in ("-A", "--all"):
+                return True
+            if tok.startswith("-") and not tok.startswith("--") and "A" in tok[1:]:
+                return True
+            if tok in (".", "./", "*", ":/", ":/*"):
+                return True
+    return False
 
 
 
@@ -614,7 +985,7 @@ def _check_prod_paths_command(
                     if pm:
                         return {"decision": "deny", "reason": _prod_deny_reason("git", pm, dev_path, reg_lib)}
 
-    if DEPLOY_CMD_RX.search(QUOTED_STRINGS_RX.sub(" ", cmd)):
+    if DEPLOY_CMD_RX.search(QUOTED_STRINGS_RX.sub(" ", cmd)) or (detect_deploy_command(cmd) or {}).get("is_cloud_deploy"):
         if eff_cwd:
             pm = reg_lib.is_path_under_prod(eff_cwd, prod_paths, workspace_root=cmd_cwd)
             if pm:

@@ -68,7 +68,7 @@ def _is_registry_default(default_value: dict | None) -> bool:
 
 
 def normalize_registry_schema(data: dict) -> dict:
-    """Non-destructively normalizes v1.x/v2.0 registries with entities, convoys, protected_repos, and tree.entity_id."""
+    """Non-destructively normalizes v1.x/v2.0/v2.1 registries with entities, convoys, protected_repos, release_regias, and tree.entity_id."""
     if not isinstance(data, dict):
         return empty_registry()
     if not isinstance(data.get("trees"), dict):
@@ -81,6 +81,8 @@ def normalize_registry_schema(data: dict) -> dict:
         data["convoys"] = {}
     if not isinstance(data.get("protected_repos"), dict):
         data["protected_repos"] = {}
+    if not isinstance(data.get("release_regias"), dict):
+        data["release_regias"] = {}
     data.setdefault("updated_at", "")
     for t_obj in data["trees"].values():
         if isinstance(t_obj, dict) and "entity_id" not in t_obj:
@@ -218,6 +220,7 @@ def empty_registry() -> dict:
         "entities": {},
         "convoys": {},
         "protected_repos": {},
+        "release_regias": {},
         "updated_at": "",
     }
 

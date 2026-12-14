@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cross-project disk bridge, topic routing circuit breaker, TTL resource locks, and dormancy evaluation."""
 
+import json
 import os
 import re
 import time
@@ -24,6 +25,24 @@ def get_bridge_inbox_dirs(chat_id: str) -> list[str]:
 
 
 
+def _normalize_ports_manifest(raw: object) -> str | dict | list | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list)):
+        return raw if raw else None
+    txt = str(raw).strip()
+    if not txt:
+        return None
+    if txt.startswith("{") or txt.startswith("["):
+        try:
+            parsed = json.loads(txt)
+            if isinstance(parsed, (dict, list)):
+                return parsed
+        except Exception:
+            pass
+    return txt
+
+
 def write_bridge_message(
     from_chat_id: str,
     from_project_id: str,
@@ -34,6 +53,8 @@ def write_bridge_message(
     artifact_paths: list[str] | None = None,
     group_id: str | None = None,
     hop_count: int = 0,
+    deploy_env: str | None = None,
+    ports_manifest: str | dict | list | None = None,
 ) -> dict:
     """Writes a cross-project disk bridge message with hop_count circuit breaker and sandbox-safe temp spool fallback."""
     if int(hop_count) > cfg.MAX_ROUTING_HOPS:
@@ -76,6 +97,12 @@ def write_bridge_message(
         "created_at": storage.now_iso(),
         "read_at": None,
     }
+    clean_env = str(deploy_env or "").strip().lower()
+    if clean_env:
+        payload["deploy_env"] = clean_env
+    norm_pm = _normalize_ports_manifest(ports_manifest)
+    if norm_pm is not None:
+        payload["ports_manifest"] = norm_pm
     json_path = os.path.join(inbox_dir, f"{msg_id}.json")
     try:
         storage.write_json_atomic(json_path, payload)
@@ -94,20 +121,8 @@ def write_bridge_message(
         storage.write_json_atomic(json_path, payload)
 
     md_path = os.path.join(inbox_dir, f"{msg_id}.md")
-    lines = [
-        f"# Bridge {payload['kind']} ({msg_id})",
-        f"- From chat: `{from_chat_id}` (`{from_project_id or 'N/A'}`)",
-        f"- To chat: `{to_chat_id}` (`{to_project_id or 'N/A'}`)",
-        f"- Hop: `{payload['hop_count']}/{cfg.MAX_ROUTING_HOPS}` | Created: {payload['created_at']}",
-        "",
-        payload["summary"],
-    ]
-    if payload["artifact_paths"]:
-        lines.append("")
-        lines.append("Artifacts:")
-        lines.extend(f"- `{p}`" for p in payload["artifact_paths"])
     with open(md_path, "w", encoding="utf-8") as fp:
-        fp.write("\n".join(lines) + "\n")
+        fp.write(_render_bridge_markdown(payload))
     payload["json_path"] = json_path
     payload["md_path"] = md_path
     return payload
@@ -176,9 +191,14 @@ def _render_bridge_markdown(payload: dict) -> str:
         f"- From chat: `{payload.get('from_chat_id', '')}` (`{payload.get('from_project_id') or 'N/A'}`)",
         f"- To chat: `{payload.get('to_chat_id', '')}` (`{payload.get('to_project_id') or 'N/A'}`)",
         f"- Hop: `{payload.get('hop_count', 0)}/{cfg.MAX_ROUTING_HOPS}` | Created: {payload.get('created_at', '')}",
-        "",
-        str(payload.get("summary") or ""),
     ]
+    if payload.get("deploy_env"):
+        lines.append(f"- Deploy env: `{payload['deploy_env']}`")
+    if payload.get("ports_manifest") is not None:
+        pm = payload["ports_manifest"]
+        pm_txt = json.dumps(pm, ensure_ascii=False) if isinstance(pm, (dict, list)) else str(pm)
+        lines.append(f"- Ports manifest: `{pm_txt}`")
+    lines.extend(["", str(payload.get("summary") or "")])
     if payload.get("artifact_paths"):
         lines.append("")
         lines.append("Artifacts:")

@@ -52,10 +52,14 @@ from gm_core.entity_director import (  # noqa: F401
     cmd_director_init,
     cmd_director_status,
     cmd_refinery_check,
+    cmd_release_regia_set,
+    cmd_release_regia_status,
+    detect_cloud_targets,
     get_director_org_context,
     get_entity_peer_context,
     rebuild_protected_repos,
     resolve_canonical_repo_key,
+    sync_release_regias,
     write_protected_repos_snapshot,
 )
 from gm_core.feedback import (  # noqa: F401

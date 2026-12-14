@@ -354,6 +354,7 @@ def write_handover_file(
 {forb_lines}
 - Never modify `.env*` or shared manifests (`package.json`, lockfiles, `requirements.txt`, `pyproject.toml`, `tsconfig.json`, `firebase.json`): request changes from the Orchestrator.
 - Never attempt `git commit`, `git push`, `git checkout`, `git restore`, `git reset`, `git clean`, `git stash`, `git switch`, `git merge`, `git rebase`, or deploy commands from child chats: when tests on your files are green, stop and hand off immediately to the Orchestrator (`send_message` or `bridge-send`).
+- **Release Gatekeeper & Ports Manifest:** stage selectively (`git add <file1> <file2>`, never `git add .`/`-A`) and never open ad-hoc deploy Orchestrators; on release handoff via `bridge-send`, include `--deploy-env` and `--ports-manifest <port>:no-autoreload` whenever a shared local backend lacks auto-reload.
 
 ## (d) Next Step, Reporting, Alerts & Rollover
 1. **First step:** {cantiere.get('first_step') or 'Inspect assigned paths and execute the initial implementation step.'}
@@ -452,6 +453,12 @@ def write_master_map(state: dict, reg: dict | None = None) -> str:
 
     orch_node = reg_nodes.get(state.get("orchestrator_id") or "") or {}
     orch_title = orch_node.get("title") or state.get("regia_formatted_title") or state.get("project_title")
+    rr_line = "Not designated yet — run `god_mode.py release-regia-set --chat-id <regia_id>` before cloud deploy."
+    for pkey, rec in ((reg or {}).get("release_regias") or {}).items():
+        if isinstance(rec, dict) and rec.get("root_chat_id") == root_id and str(rec.get("status") or "ACTIVE").upper() != "CLOSED":
+            cts = ", ".join(rec.get("cloud_targets") or []) or "repo-only"
+            rr_line = f"`{rec.get('active_regia_id') or root_id}` (`{pkey}`, targets: `{cts}`)"
+            break
     content = f"""# God Mode Map - {state['project_title']}
 
 - **Primary Orchestrator:** `{state['orchestrator_id']}` ({orch_title})
@@ -461,6 +468,11 @@ def write_master_map(state: dict, reg: dict | None = None) -> str:
 - **Rollover Threshold:** warn at `{state['soft_compacts']}` `/compact`, mandatory rollover by `{state['max_compacts']}` `/compact` (earlier at 1-2 for heavy coding).
 - **Excluded domains:** {excluded}
 {env_section}
+## Release & Deploy Gatekeeper (Regia Control Tower)
+
+- **Designated Release Regia:** {rr_line}
+- **Control Tower Protocol:** integrate workstream deltas into staging, check `release-regia-status` / `bridge-read` (`deploy_env`, `ports_manifest`) before testing shared non-autoreload backends, open targeted FE/BE/QA children only on integration conflicts or regressions, close children on green build/tests, and publish only after explicit human confirmation.
+
 ## Workstreams
 
 | # | Workstream | Domain | Model | Status | Chat ID | Live Title | Assigned Paths (`owned_paths`) |

@@ -305,6 +305,23 @@ class GodModeV20TestSuite(unittest.TestCase):
         self.assertEqual(rc_ug, 0)
         self.assertFalse(ug_out["locked"])
 
+        # Unlocking 'deploy' gate requires designating the Release Regia before live deploy is allowed
+        res_need_rr = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-gated",
+            "cwd": str(ws_dir),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "firebase deploy --only hosting"}},
+        })
+        self.assertEqual(res_need_rr["decision"], "deny")
+        self.assertIn("release-regia-set", res_need_rr["reason"])
+
+        rc_rr, rr_out = self._run_gm_json([
+            "release-regia-set",
+            "--chat-id", "orch-gated",
+            "--workspace", str(ws_dir),
+            "--json",
+        ])
+        self.assertEqual(rc_rr, 0, rr_out)
+
         res_dep_ok = god_mode_hook.handle_pre_tool_use({
             "conversationId": "orch-gated",
             "cwd": str(ws_dir),

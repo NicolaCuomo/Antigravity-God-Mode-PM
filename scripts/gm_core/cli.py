@@ -159,6 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_bsend.add_argument("--summary", required=True)
     p_bsend.add_argument("--hop-count", type=int, default=0)
     p_bsend.add_argument("--artifact", dest="artifacts", action="append", default=[])
+    p_bsend.add_argument("--deploy-env", choices=["local", "staging", "prod"], default=None, help="Target deployment environment context")
+    p_bsend.add_argument("--ports-manifest", default=None, help="Short string/JSON describing local ports and reload state (e.g. 8080:no-autoreload)")
     p_bsend.add_argument("--notify", action="store_true", help="Send a desktop notification when manual wakeup is required")
 
     p_bread = sub.add_parser("bridge-read", help="Read and consume pending cross-project bridge messages")
@@ -339,6 +341,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_tsrv.add_argument("--host", default="127.0.0.1")
     p_tsrv.add_argument("--pin", default="")
 
+    p_rrset = sub.add_parser("release-regia-set", help="Designate the single Release & Deploy Orchestrator (*0) for a repo/cloud platform")
+    p_rrset.add_argument("--chat-id", required=True, help="*0 Orchestrator chat_id or root_chat_id")
+    p_rrset.add_argument("--workspace", default=None, help="Workspace path override (auto-detects .firebaserc/firebase.json)")
+    p_rrset.add_argument("--cloud-target", dest="cloud_targets", action="append", nargs="+", default=[], help="Cloud project/target ID (repeatable)")
+    p_rrset.add_argument("--force", action="store_true", help="Reassign platform from an existing active Release Regia")
+    p_rrset.add_argument("--json", action="store_true")
+
+    p_rrst = sub.add_parser("release-regia-status", help="Inspect active Release Regias, cloud targets, and unread handoff/ports inbox")
+    p_rrst.add_argument("--workspace", default=None)
+    p_rrst.add_argument("--cloud-target", default=None)
+    p_rrst.add_argument("--json", action="store_true")
+
     return p
 
 
@@ -394,6 +408,8 @@ def main() -> int:
         "director-hold": entity_director.cmd_director_hold,
         "director-decide": entity_director.cmd_director_decide,
         "tablet-serve": entity_director.cmd_tablet_serve,
+        "release-regia-set": entity_director.cmd_release_regia_set,
+        "release-regia-status": entity_director.cmd_release_regia_status,
     }
     handler = dispatch.get(args.cmd)
     if handler is None:

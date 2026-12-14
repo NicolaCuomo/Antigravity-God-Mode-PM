@@ -92,6 +92,8 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
         artifact_paths=args.artifacts,
         group_id=from_node.get("group_id") or to_node.get("group_id"),
         hop_count=args.hop_count,
+        deploy_env=getattr(args, "deploy_env", None),
+        ports_manifest=getattr(args, "ports_manifest", None),
     )
     same_project = bool(from_pid and to_pid and from_pid == to_pid)
     to_title = str(to_node.get("title") or to_id[:8]).strip()

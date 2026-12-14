@@ -30,11 +30,8 @@ When the user activates **God Mode**, this chat becomes the **Primary Orchestrat
 
 ## 2. 3-Level Hook Boundaries (`allow` / `force_ask` / `deny`)
 
-- **Perimeters (`PreToolUse`):**
-  - `"deny"`: Director repo writes or child spawns; locked `deploy` entity gate; child writes outside `owned_paths`; `prod_paths` mutations; `.env*`/key/credentials reads and secret literals in writes; shared root manifests; child mutative Git/deploy commands.
-  - `"force_ask"`: unregistered chat edits inside an active tree's `protected_repos.json` `prod_paths`; ambiguous child shell commands; mutative `PreToolUse` validation errors (other events fail-open to `hook_errors.log`).
-  - `"allow"`: verified reads/writes inside `owned_paths` and safe read-only/test commands.
-- **Orchestrator Gate:** `git commit`/deploy in `*0` waits until heavy-coding children are `DONE`/`ARCHIVED`, `verify-integration` passes, and any entity `deploy` gate is unlocked.
+- **3-Level Boundaries (`PreToolUse`):** `"deny"` blocks Director repo edits/spawns, locked `deploy` gates, non-Release-Regia or undesignated deploys, writes outside `owned_paths`/`prod_paths`, `.env*`/secret leaks, shared manifests, and child mutative Git (plus coding-child `git add .`); `"force_ask"` guards `protected_repos.json`, blanket `git add .`, ambiguous child shell, and PreToolUse fallback; `"allow"` covers verified `owned_paths` and safe read-only/test runs.
+- **Release & Deploy Gatekeeper (`release-regia-set`):** Operational chats work isolated (worktrees/branches, selective `git add <file>`, never `git add .`), never deploy directly or open ad-hoc deploy Orchestrators, and hand off deltas via `bridge-send` (including `--deploy-env` + `--ports-manifest` for shared non-autoreload local servers) to the single Platform Release Regia. The Release Regia acts as a Control Tower (never builds long features from scratch): integrates into staging, spawns targeted FE/BE/QA children only on conflicts/regressions, closes children on green `verify-integration`, and publishes after human confirmation.
 
 ## 3. Status Bar, `CARTELLA SPOSTATA` & Context Rollover
 
@@ -61,4 +58,7 @@ python3 scripts/god_mode.py active-links --live-titles
 python3 scripts/god_mode.py rollover --state-dir "<ARTIFACT_DIR>/gm_<name>" --workstream "<slug>"
 python3 scripts/god_mode.py done --chat-id "<id>" --summary "<result>"
 python3 scripts/god_mode.py verify-integration --command "<test_cmd>"
+python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" [--cloud-target "<proj_id>"]
+python3 scripts/god_mode.py release-regia-status --json
+python3 scripts/god_mode.py bridge-send --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --ports-manifest "8080:no-autoreload"
 ```

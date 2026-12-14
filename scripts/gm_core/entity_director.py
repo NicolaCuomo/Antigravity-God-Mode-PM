@@ -18,6 +18,7 @@ import uuid
 from gm_core import alerts_spool
 from gm_core import bridge_locks
 from gm_core import config as cfg
+from gm_core import hook_shell
 from gm_core import naming
 from gm_core import storage
 from gm_core import tree_registry
@@ -253,9 +254,193 @@ def _collect_tree_repo_profile(
     }
 
 
-def rebuild_protected_repos(reg: dict) -> dict[str, dict[str, Any]]:
-    """Recomputes protected_repos map inside reg from all active non-closed trees."""
+def detect_cloud_targets(workspace_path: str | None) -> list[str]:
+    """Read-only detection of non-secret cloud project/site targets (.firebaserc / firebase.json)."""
+    raw = str(workspace_path or "").strip()
+    if not raw:
+        return []
+    ws_norm = storage.normalize_path(raw)
+    if not os.path.isdir(ws_norm):
+        return []
+    candidates = [ws_norm]
+    repo_key = resolve_canonical_repo_key(ws_norm)
+    if repo_key and os.path.isdir(repo_key) and repo_key not in candidates:
+        candidates.append(repo_key)
+    found: list[str] = []
+    seen: set[str] = set()
+    for d in candidates:
+        for item in hook_shell.extract_cloud_targets_from_dir(d, stop_at=repo_key or None):
+            if item not in seen:
+                seen.add(item)
+                found.append(item)
+    return found
+
+
+def _normalize_cloud_targets(*target_groups: object) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for grp in target_groups:
+        items = grp if isinstance(grp, (list, tuple, set)) else [grp]
+        for item in items:
+            if isinstance(item, (list, tuple, set)):
+                sub_items = list(item)
+            else:
+                sub_items = [item]
+            for raw in sub_items:
+                clean = str(raw or "").strip().lower()
+                if clean and clean not in seen:
+                    seen.add(clean)
+                    out.append(clean)
+    return out
+
+
+def _build_platform_key(repo_key: str, cloud_targets: list[str]) -> str:
+    rk = str(repo_key or "").strip()
+    cts = sorted({str(t).strip().lower() for t in (cloud_targets or []) if str(t).strip()})
+    if rk and cts:
+        return f"{rk}::{'+'.join(cts)}"
+    if rk:
+        return rk
+    if cts:
+        return f"cloud::{'+'.join(cts)}"
+    return ""
+
+
+def _safe_markdown_link(title: str, chat_id: str) -> str:
+    clean = " ".join(str(title or chat_id[:8]).split()).strip() or chat_id[:8]
+    depth = 0
+    balanced = True
+    for ch in clean:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth < 0:
+                balanced = False
+                break
+    if not balanced or depth != 0:
+        clean = clean.replace("[", "(").replace("]", ")")
+    return f"[{clean}](conversation://{chat_id})"
+
+
+def _collect_release_regia_workspace_paths(reg: dict, rec: dict, tree: dict | None) -> list[str]:
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_p: object) -> None:
+        s = str(raw_p or "").strip()
+        if not s:
+            return
+        np = storage.normalize_path(s)
+        if np and np not in seen:
+            seen.add(np)
+            paths.append(np)
+
+    _add(rec.get("workspace_path"))
+    _add(rec.get("repo_key"))
+    if isinstance(tree, dict):
+        _add(tree.get("workspace_path"))
+        env_cfg = tree.get("environments") if isinstance(tree.get("environments"), dict) else {}
+        _add(env_cfg.get("dev_path"))
+        _add(env_cfg.get("staging_path"))
+        for pp in (tree.get("prod_paths") or env_cfg.get("prod_paths") or []):
+            _add(pp)
+    root_id = str(rec.get("root_chat_id") or "").strip()
+    if root_id:
+        for node in (reg.get("nodes") or {}).values():
+            if not isinstance(node, dict) or node.get("root_chat_id") != root_id:
+                continue
+            if node.get("status") in cfg.ACTIVE_NODE_STATUSES:
+                _add(node.get("workspace_path"))
+    return paths
+
+
+def _is_release_regia_active(reg: dict, rec: dict) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    root_id = str(rec.get("root_chat_id") or "").strip()
+    tree = (reg.get("trees") or {}).get(root_id)
+    if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+        return False
+    active_id = str(tree.get("active_regia_id") or root_id).strip()
+    r_node = (reg.get("nodes") or {}).get(active_id) or {}
+    if r_node and r_node.get("status") in ("DONE", "ARCHIVED"):
+        return False
+    return True
+
+
+def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
+    """Synchronizes reg['release_regias'] active_regia_id/title from trees and returns active snapshot dict."""
     storage.normalize_registry_schema(reg)
+    trees = reg.get("trees") or {}
+    nodes = reg.get("nodes") or {}
+    release_regias = reg.get("release_regias") or {}
+    active_snapshot: dict[str, dict[str, Any]] = {}
+    ts = storage.now_iso()
+
+    for pkey, rec in release_regias.items():
+        if not isinstance(rec, dict):
+            continue
+        root_id = str(rec.get("root_chat_id") or "").strip()
+        tree = trees.get(root_id)
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            if rec.get("status") != "CLOSED":
+                rec["status"] = "CLOSED"
+                rec["updated_at"] = ts
+            continue
+        active_id = str(tree.get("active_regia_id") or root_id).strip()
+        r_node = nodes.get(active_id) or {}
+        if r_node and r_node.get("status") in ("DONE", "ARCHIVED"):
+            if rec.get("status") != "CLOSED":
+                rec["status"] = "CLOSED"
+                rec["updated_at"] = ts
+            continue
+
+        r_title = str(
+            r_node.get("title")
+            or tree.get("project_title")
+            or rec.get("regia_title")
+            or active_id[:8]
+        ).strip()
+        new_eid = tree.get("entity_id") or None
+        cts = _normalize_cloud_targets(rec.get("cloud_targets") or [])
+        changed = (
+            rec.get("active_regia_id") != active_id
+            or rec.get("regia_title") != r_title
+            or rec.get("entity_id") != new_eid
+            or rec.get("status") != "ACTIVE"
+            or rec.get("cloud_targets") != cts
+        )
+        rec["platform_key"] = str(rec.get("platform_key") or pkey)
+        rec["active_regia_id"] = active_id
+        rec["regia_title"] = r_title
+        rec["entity_id"] = new_eid
+        rec["cloud_targets"] = cts
+        rec["status"] = "ACTIVE"
+        if changed:
+            rec["updated_at"] = ts
+
+        ws_paths = _collect_release_regia_workspace_paths(reg, rec, tree)
+        active_snapshot[pkey] = {
+            "platform_key": rec["platform_key"],
+            "repo_key": str(rec.get("repo_key") or ""),
+            "workspace_path": str(rec.get("workspace_path") or ""),
+            "workspace_paths": ws_paths,
+            "root_chat_id": root_id,
+            "active_regia_id": active_id,
+            "regia_title": r_title,
+            "cloud_targets": cts,
+            "entity_id": new_eid,
+            "markdown_link": _safe_markdown_link(r_title, active_id),
+        }
+
+    return active_snapshot
+
+
+def rebuild_protected_repos(reg: dict) -> dict[str, dict[str, Any]]:
+    """Recomputes protected_repos and syncs release_regias inside reg from all active non-closed trees."""
+    storage.normalize_registry_schema(reg)
+    sync_release_regias(reg)
     ts = storage.now_iso()
     protected: dict[str, dict[str, Any]] = {}
 
@@ -320,14 +505,16 @@ def rebuild_protected_repos(reg: dict) -> dict[str, dict[str, Any]]:
 
 
 def write_protected_repos_snapshot(reg: dict) -> dict[str, dict[str, Any]]:
-    """Updates reg['protected_repos'] and writes lockless runtime/protected_repos.json snapshot."""
+    """Updates reg['protected_repos'] / release_regias and writes lockless runtime/protected_repos.json snapshot."""
     protected = rebuild_protected_repos(reg)
+    release_regias_snap = sync_release_regias(reg)
     snap_path = getattr(cfg, "PROTECTED_REPOS_PATH", "") or os.path.join(cfg.RUNTIME_DIR, "protected_repos.json")
     try:
         storage.write_json_atomic(snap_path, {
             "version": "2.0.0",
             "updated_at": storage.now_iso(),
             "protected_repos": protected,
+            "release_regias": release_regias_snap,
         })
     except OSError:
         pass
@@ -1702,3 +1889,208 @@ def cmd_tablet_serve(args: argparse.Namespace) -> int:
         cmd.extend(["--pin", pin])
     proc = _subproc_run(cmd)
     return int(proc.returncode)
+
+
+def cmd_release_regia_set(args: argparse.Namespace) -> int:
+    chat_id = str(getattr(args, "chat_id", None) or "").strip()
+    if not chat_id:
+        raise ValueError("--chat-id is required.")
+    raw_ws = str(getattr(args, "workspace", None) or "").strip()
+    explicit_targets = _normalize_cloud_targets(getattr(args, "cloud_targets", None) or [])
+    force = bool(getattr(args, "force", False))
+
+    holder: dict[str, Any] = {}
+
+    def _mutate(reg: dict) -> dict:
+        storage.normalize_registry_schema(reg)
+        nodes = reg.get("nodes") or {}
+        trees = reg.get("trees") or {}
+
+        node = nodes.get(chat_id)
+        if isinstance(node, dict):
+            role = str(node.get("role") or "").strip()
+            if role not in ("regia", "orchestrator"):
+                raise ValueError(
+                    f"Chat '{chat_id}' has role '{role or 'unknown'}': only a *0 Orchestrator (regia) "
+                    "can be designated as Release Regia, never a child or **D Director."
+                )
+            root_id = str(node.get("root_chat_id") or chat_id).strip()
+        elif chat_id in trees and isinstance(trees.get(chat_id), dict):
+            root_id = chat_id
+            active_cand = str(trees[root_id].get("active_regia_id") or root_id).strip()
+            node = nodes.get(active_cand) or nodes.get(root_id) or {}
+            if isinstance(node, dict) and node.get("role") not in ("regia", "orchestrator", None, ""):
+                raise ValueError(
+                    f"Chat '{chat_id}' has role '{node.get('role')}': only a *0 Orchestrator can be Release Regia."
+                )
+        else:
+            raise ValueError(f"Orchestrator chat '{chat_id}' not found in registry.json. Run 'god_mode.py init' first.")
+
+        tree = trees.get(root_id)
+        if not isinstance(tree, dict):
+            raise ValueError(f"Matrioska tree '{root_id}' not found in registry.json.")
+        if tree.get("status") == "CLOSED":
+            raise ValueError(f"Cannot designate Release Regia on CLOSED tree '{root_id}'.")
+
+        active_id = str(tree.get("active_regia_id") or root_id).strip()
+        active_node = nodes.get(active_id) or node or {}
+        if active_node.get("status") in ("DONE", "ARCHIVED"):
+            raise ValueError(f"Active Orchestrator '{active_id}' is already {active_node.get('status')}.")
+
+        regia_title = str(
+            active_node.get("title")
+            or tree.get("project_title")
+            or active_id[:8]
+        ).strip()
+
+        ws_cand = raw_ws or str(active_node.get("workspace_path") or tree.get("workspace_path") or "").strip()
+        ws_norm = storage.normalize_path(ws_cand) if ws_cand else ""
+        repo_key = resolve_canonical_repo_key(ws_norm) if ws_norm else ""
+        detected_targets = detect_cloud_targets(ws_norm) if ws_norm else []
+        cloud_targets = _normalize_cloud_targets(explicit_targets, detected_targets)
+        platform_key = _build_platform_key(repo_key, cloud_targets)
+        if not platform_key:
+            raise ValueError("Cannot determine platform_key: pass --workspace or --cloud-target.")
+
+        sync_release_regias(reg)
+        release_regias = reg.setdefault("release_regias", {})
+        conflicts: list[tuple[str, dict[str, Any], list[str]]] = []
+        same_root_keys: list[str] = []
+        prev_created = ""
+
+        for ex_key, ex_rec in list(release_regias.items()):
+            if not isinstance(ex_rec, dict):
+                continue
+            ex_root = str(ex_rec.get("root_chat_id") or "").strip()
+            if ex_root == root_id:
+                same_root_keys.append(ex_key)
+                if not prev_created and ex_rec.get("created_at"):
+                    prev_created = str(ex_rec["created_at"])
+                continue
+            if not _is_release_regia_active(reg, ex_rec):
+                continue
+            ex_repo = str(ex_rec.get("repo_key") or "").strip()
+            ex_targets = {str(t).strip().lower() for t in (ex_rec.get("cloud_targets") or []) if str(t).strip()}
+            overlap_targets = sorted(set(cloud_targets) & ex_targets)
+            if ex_key == platform_key or (repo_key and ex_repo and ex_repo == repo_key) or overlap_targets:
+                conflicts.append((ex_key, ex_rec, overlap_targets))
+
+        if conflicts and not force:
+            ex_key, ex_rec, overlap_targets = conflicts[0]
+            ex_active = str(ex_rec.get("active_regia_id") or ex_rec.get("root_chat_id") or "").strip()
+            ex_title = str(ex_rec.get("regia_title") or ex_active[:8]).strip()
+            ex_link = _safe_markdown_link(ex_title, ex_active)
+            ov_sfx = f", shared_targets={overlap_targets}" if overlap_targets else ""
+            raise ValueError(
+                f"Release Regia already active for this platform: {ex_link} "
+                f"(root={ex_rec.get('root_chat_id')}, platform_key={ex_key}{ov_sfx}). "
+                f"Do NOT create a duplicate deploy Orchestrator; hand off changes via "
+                f"'god_mode.py bridge-send --to {ex_active} --kind HANDOFF --summary ...' or pass --force to reassign."
+            )
+
+        for k in same_root_keys:
+            release_regias.pop(k, None)
+        if force:
+            for ex_key, _, _ in conflicts:
+                release_regias.pop(ex_key, None)
+
+        ts = storage.now_iso()
+        record = {
+            "platform_key": platform_key,
+            "repo_key": repo_key,
+            "workspace_path": ws_norm,
+            "root_chat_id": root_id,
+            "active_regia_id": active_id,
+            "regia_title": regia_title,
+            "cloud_targets": cloud_targets,
+            "entity_id": tree.get("entity_id") or None,
+            "status": "ACTIVE",
+            "created_at": prev_created or ts,
+            "updated_at": ts,
+        }
+        release_regias[platform_key] = record
+        rebuild_protected_repos(reg)
+        holder["record"] = dict(record)
+        holder["markdown_link"] = _safe_markdown_link(regia_title, active_id)
+        holder["overridden"] = [k for k, _, _ in conflicts]
+        return reg
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
+    write_protected_repos_snapshot(updated)
+    out = {
+        "status": "RELEASE_REGIA_SET",
+        "platform_key": holder["record"]["platform_key"],
+        "markdown_link": holder["markdown_link"],
+        "record": holder["record"],
+        "overridden_keys": holder["overridden"],
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print(f"Release Regia SET: {holder['markdown_link']} | platform={holder['record']['platform_key']}")
+    return 0
+
+
+def cmd_release_regia_status(args: argparse.Namespace) -> int:
+    reg = alerts_spool.overlay_spooled_alerts(
+        storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    )
+    active_map = sync_release_regias(reg)
+
+    ws_filter = str(getattr(args, "workspace", None) or "").strip()
+    ws_norm = storage.normalize_path(ws_filter) if ws_filter else ""
+    ws_rk = resolve_canonical_repo_key(ws_norm) if ws_norm else ""
+    ct_filter = str(getattr(args, "cloud_target", None) or "").strip().lower()
+
+    items: list[dict[str, Any]] = []
+    for pkey in sorted(active_map.keys()):
+        entry = dict(active_map[pkey])
+        if ws_norm:
+            rk_match = bool(ws_rk and entry.get("repo_key") == ws_rk)
+            ws_match = any(
+                storage._paths_overlap(ws_norm, wp)
+                for wp in (entry.get("workspace_paths") or [])
+                if wp
+            )
+            if not (rk_match or ws_match):
+                continue
+        if ct_filter and ct_filter not in (entry.get("cloud_targets") or []):
+            continue
+
+        active_id = entry["active_regia_id"]
+        root_id = entry["root_chat_id"]
+        unread_raw = list(bridge_locks.peek_unread_bridge_messages(active_id))
+        if root_id and root_id != active_id:
+            seen_ids = {m.get("id") for m in unread_raw if m.get("id")}
+            for rm in bridge_locks.peek_unread_bridge_messages(root_id):
+                if rm.get("id") not in seen_ids:
+                    unread_raw.append(rm)
+        unread_list = [
+            {
+                "id": m.get("id"),
+                "kind": m.get("kind"),
+                "from_chat_id": m.get("from_chat_id"),
+                "summary": m.get("summary"),
+                "deploy_env": m.get("deploy_env"),
+                "ports_manifest": m.get("ports_manifest"),
+                "created_at": m.get("created_at"),
+            }
+            for m in unread_raw
+        ]
+        entry["unread_count"] = len(unread_list)
+        entry["unread_inbox"] = unread_list
+        items.append(entry)
+
+    out = {"count": len(items), "release_regias": items}
+    if getattr(args, "json", False):
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    elif not items:
+        print("No active Release Regias found.")
+    else:
+        for item in items:
+            cts = ", ".join(item.get("cloud_targets") or []) or "none"
+            print(
+                f"- {item['markdown_link']} | repo={item['repo_key'] or '-'} | "
+                f"targets={cts} | unread_inbox={item['unread_count']}"
+            )
+    return 0
