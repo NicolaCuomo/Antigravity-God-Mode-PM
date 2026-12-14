@@ -272,10 +272,43 @@ def _is_compaction_checkpoint(obj: dict | None, line: str) -> bool:
     return '"CHECKPOINT"' in line
 
 
+def resolve_model_context_window(model_name: str | None) -> int | None:
+    """Returns physical context window size for known models, or None when unknown/absent."""
+    if not model_name or not isinstance(model_name, str):
+        return None
+    m = model_name.strip().lower()
+    if not m:
+        return None
+    if m.startswith("gemini-"):
+        return 1_000_000
+    if m.startswith("claude-"):
+        if "[1m]" in m or re.search(r"(?:^|[^a-z0-9])1m(?:$|[^a-z0-9])", m):
+            return 1_000_000
+        return 200_000
+    if m.startswith("gpt-4.1"):
+        return 1_000_000
+    if m.startswith("gpt-4o"):
+        return 128_000
+    if m == "o3" or m.startswith("o3-") or m == "o4" or m.startswith("o4-"):
+        return 200_000
+    return None
+
+
 def compute_memory_metrics(transcript_path: str, threshold: int = COMPACTION_THRESHOLD, system_estimate: int = SYSTEM_PROMPT_ESTIMATE) -> dict:
     """Computes post-compaction memory saturation from real API token usage."""
     if not transcript_path or not os.path.exists(transcript_path):
-        return {"pct": None, "active_tokens": 0, "compactions": 0, "steps": 0, "source": "missing"}
+        return {
+            "pct": None,
+            "active_tokens": 0,
+            "compactions": 0,
+            "steps": 0,
+            "source": "missing",
+            "model": None,
+            "model_window": None,
+            "lucidity_threshold": threshold,
+            "effective_threshold": threshold,
+            "lucidity_exceeded": False,
+        }
 
     with open(transcript_path, "r", encoding="utf-8", errors="ignore") as f:
         lines = f.readlines()
@@ -283,16 +316,36 @@ def compute_memory_metrics(transcript_path: str, threshold: int = COMPACTION_THR
     total_steps = len(lines)
     last_checkpoint_idx = -1
     compactions = 0
+    last_planner_model: str | None = None
+    last_any_model: str | None = None
 
     for idx, line in enumerate(lines):
-        if "CHECKPOINT" in line or "Resuming from a compaction" in line:
-            try:
-                obj = json.loads(line)
-            except Exception:
-                obj = None
-            if _is_compaction_checkpoint(obj, line):
-                last_checkpoint_idx = idx
-                compactions += 1
+        has_cp = "CHECKPOINT" in line or "Resuming from a compaction" in line
+        has_model = '"model"' in line
+        if not has_cp and not has_model:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            obj = None
+        if has_cp and _is_compaction_checkpoint(obj, line):
+            last_checkpoint_idx = idx
+            compactions += 1
+        if has_model and isinstance(obj, dict):
+            raw_model = obj.get("model")
+            if isinstance(raw_model, str) and raw_model.strip():
+                clean_model = raw_model.strip()
+                last_any_model = clean_model
+                if obj.get("type") == "PLANNER_RESPONSE":
+                    last_planner_model = clean_model
+
+    last_model = last_planner_model or last_any_model
+    model_window = resolve_model_context_window(last_model)
+    effective_threshold = (
+        model_window
+        if threshold == COMPACTION_THRESHOLD and model_window is not None and model_window > threshold
+        else threshold
+    )
 
     active_slice = lines[last_checkpoint_idx:] if last_checkpoint_idx >= 0 else lines
     post_checkpoint_chars = 0
@@ -329,13 +382,19 @@ def compute_memory_metrics(transcript_path: str, threshold: int = COMPACTION_THR
         active_tokens = system_estimate + (post_checkpoint_chars // 4)
         source = "char_estimate"
 
-    pct = round((active_tokens / threshold) * 100.0, 1)
+    pct = round((active_tokens / effective_threshold) * 100.0, 1)
+    lucidity_exceeded = active_tokens >= threshold
     return {
         "pct": pct,
         "active_tokens": active_tokens,
         "compactions": compactions,
         "steps": total_steps,
         "source": source,
+        "model": last_model,
+        "model_window": model_window,
+        "lucidity_threshold": threshold,
+        "effective_threshold": effective_threshold,
+        "lucidity_exceeded": lucidity_exceeded,
     }
 
 
@@ -380,7 +439,13 @@ def detect_repo_states(repo_path: str) -> dict:
     return info
 
 
-def memory_level(pct: float | None, compactions: int = 0, max_compacts: int = 3, lang: str = "en") -> tuple[str, str, str]:
+def memory_level(
+    pct: float | None,
+    compactions: int = 0,
+    max_compacts: int = 3,
+    lang: str = "en",
+    lucidity_exceeded: bool = False,
+) -> tuple[str, str, str]:
     """Maps memory percentage and compaction count to status levels."""
     if lang == "it":
         lbl_rollover, lbl_na, lbl_full, lbl_warn, lbl_clean = "CAMBIA CHAT", "N/D", "SATURA", "ATTENZIONE", "PULITA"
@@ -394,7 +459,7 @@ def memory_level(pct: float | None, compactions: int = 0, max_compacts: int = 3,
         return lbl_na, "var(--muted-foreground)", "0"
     if pct > 85.0:
         return lbl_full, "var(--error)", "100.0"
-    if pct >= 60.0 or compactions == max_compacts - 1:
+    if pct >= 60.0 or compactions == max_compacts - 1 or lucidity_exceeded:
         return lbl_warn, "var(--warning)", f"{min(100.0, pct):.1f}"
     return lbl_clean, "var(--success)", f"{min(100.0, pct):.1f}"
 
@@ -410,6 +475,8 @@ def _auto_copilot_note(
     compactions: int = 0,
     max_compacts: int = 3,
     lang: str = "en",
+    lucidity_exceeded: bool = False,
+    lucidity_k: int = 400,
 ) -> str:
     if lang == "it":
         if argomento == "CAMBIATO":
@@ -431,6 +498,8 @@ def _auto_copilot_note(
         if compactions == max_compacts - 1:
             return f"Attenzione ({compactions}/{max_compacts} compact): al prossimo riempimento passa a una chat nuova."
         if mem_label == "ATTENZIONE":
+            if lucidity_exceeded:
+                return f"Soglia pratica di lucidità {lucidity_k}k superata: valuta breve pausa, /compact o subagent leggero."
             return "Memoria oltre il 60%: al termine usa /compact per alleggerire la chat."
         return "Copilot allineato: puoi continuare su questo passo."
 
@@ -453,6 +522,8 @@ def _auto_copilot_note(
     if compactions == max_compacts - 1:
         return f"Warning ({compactions}/{max_compacts} compactions): roll over on next fill."
     if mem_label == "WARNING":
+        if lucidity_exceeded:
+            return f"Practical {lucidity_k}k lucidity threshold exceeded: consider a short break, /compact, or a lightweight subagent."
         return "Context above 60%: compact after this step to stay lean."
     return "All systems aligned: safe to continue."
 
@@ -546,10 +617,20 @@ def build_html(args, metrics: dict, repo_info: dict, chat_id: str | None, reg_li
     lang = args.lang
     pct = metrics["pct"]
     comp_count = int(metrics.get("compactions") or 0)
-    mem_label, mem_color, bar_width = memory_level(pct, comp_count, args.max_compacts, lang=lang)
+    lucidity_exceeded = bool(metrics.get("lucidity_exceeded"))
+    effective_threshold = int(metrics.get("effective_threshold") or args.threshold or COMPACTION_THRESHOLD)
+    lucidity_threshold = int(metrics.get("lucidity_threshold") or args.threshold or COMPACTION_THRESHOLD)
+    mem_label, mem_color, bar_width = memory_level(
+        pct,
+        comp_count,
+        args.max_compacts,
+        lang=lang,
+        lucidity_exceeded=lucidity_exceeded,
+    )
     pct_text = f"{round(pct)}%" if pct is not None else ("N/D" if lang == "it" else "N/A")
     active_k = round(metrics["active_tokens"] / 1000) if metrics.get("active_tokens") else 0
-    cap_k = round(args.threshold / 1000)
+    cap_k = effective_threshold // 1000
+    lucidity_k = lucidity_threshold // 1000
 
     mem_word = "Memoria" if lang == "it" else "Memory"
     src_raw = str(metrics.get("source") or "missing")
@@ -558,8 +639,12 @@ def build_html(args, metrics: dict, repo_info: dict, chat_id: str | None, reg_li
     else:
         src_map = {"api_tokens": "real", "char_estimate": "est.", "missing": "no data"}
     src_lbl = src_map.get(src_raw, src_raw)
+    luc_note = ""
+    if lucidity_exceeded:
+        luc_word = "lucidita" if lang == "it" else "lucidity"
+        luc_note = f" ({luc_word} {lucidity_k}k)"
     if pct is not None:
-        mem_summary = f"{mem_word} {pct_text} ({active_k}k/{cap_k}k, {src_lbl}, Compact {comp_count}/{args.max_compacts}, {mem_label})"
+        mem_summary = f"{mem_word} {pct_text} ({active_k}k/{cap_k}k, {src_lbl}, Compact {comp_count}/{args.max_compacts}, {mem_label}){luc_note}"
     else:
         na_word = "N/D" if lang == "it" else "N/A"
         mem_summary = f"{mem_word} {na_word} ({src_lbl}, Compact {comp_count}/{args.max_compacts})"
@@ -585,6 +670,8 @@ def build_html(args, metrics: dict, repo_info: dict, chat_id: str | None, reg_li
             comp_count,
             args.max_compacts,
             lang=lang,
+            lucidity_exceeded=lucidity_exceeded,
+            lucidity_k=lucidity_k,
         )
     nota = html.escape(nota_raw)
     reg_lib = reg_lib or _load_registry_module()
@@ -768,7 +855,13 @@ def main() -> int:
         f.write(html_out)
 
     comp_count = int(metrics.get("compactions") or 0)
-    mem_label, _, _ = memory_level(metrics["pct"], comp_count, args.max_compacts, lang=args.lang)
+    mem_label, _, _ = memory_level(
+        metrics["pct"],
+        comp_count,
+        args.max_compacts,
+        lang=args.lang,
+        lucidity_exceeded=bool(metrics.get("lucidity_exceeded")),
+    )
     if args.json:
         print(json.dumps({
             "out": args.out,

@@ -319,6 +319,11 @@ def write_handover_file(
         if is_coding
         else f"Warning at {soft_compacts}/{max_compacts} `/compact`, mandatory rollover by {max_compacts}/{max_compacts}."
     )
+    two_wave_line = (
+        "\n6. **2-Wave Execution (coding):** Split heavy coding across 2 turns — Wave 1: code edits + build/tests, then report/check; Wave 2: E2E/browser checks (or delegate heavy browser/screenshot verification to an ephemeral `Flash` subagent)."
+        if is_coding
+        else ""
+    )
     snap_block = f"\n\n{git_snapshot}\n" if git_snapshot else ""
     seq_label = cantiere.get("seq_label") or f"*{idx}"
     proj_tag = cantiere.get("project_tag") or naming.make_project_tag(project_title)
@@ -355,7 +360,7 @@ def write_handover_file(
 2. **Mandatory status bar on every reply:** `python3 "{str(cfg.SCRIPT_DIR / 'update_status_bar.py')}" --out ~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/stato_5_voci.html --locale OK --git AUTO --build OK --live ATTESA --argomento OK --max-compacts {max_compacts} --nota "<summary>"` and embed `<agent-embed ...>` on line 1.
 3. **Report to Orchestrator:** {report_line}
 4. **If human input is needed:** run `python3 "{god_cli}" alert --chat-id $ANTIGRAVITY_CONVERSATION_ID --code ACTION_REQUIRED --reason "<reason>"` and stop.
-5. **Memory control ({compact_rule}):** check with `python3 "{god_cli}" check --state-dir "{state_dir}" --json`; when rollover is needed, update this handover file and run `python3 "{god_cli}" rollover --state-dir "{state_dir}" --workstream "{slug}" --reason "compact threshold reached"`.
+5. **Memory control ({compact_rule}):** check with `python3 "{god_cli}" check --state-dir "{state_dir}" --json`; when rollover is needed, update this handover file and run `python3 "{god_cli}" rollover --state-dir "{state_dir}" --workstream "{slug}" --reason "compact threshold reached"`.{two_wave_line}
 
 ## (e) Fixed Reporting Format to Orchestrator (Required for Every Department)
 Whenever you update the Orchestrator or complete a step, always use these 4 concise lines:
@@ -479,6 +484,12 @@ def build_bootstrap_prompt(
 ) -> str:
     gen = int(cantiere.get("generation") or 1)
     seq_label = cantiere.get("seq_label") or f"*{int(cantiere.get('index') or 1)}"
+    is_coding = cantiere.get("domain") in cfg.HEAVY_CODING_DOMAINS
+    wave_rule = (
+        " 2-Wave Execution: run Wave 1 (code edits + build/tests) first, leaving E2E/browser or multi-screenshot verification for Wave 2 or an ephemeral `Flash` subagent."
+        if is_coding
+        else ""
+    )
     return (
         f"[GOD MODE | {project_title} | Workstream {cantiere['slug']} {seq_label} | R{gen}]\n"
         f"Read ONLY this initial handover (do not open other historical files on turn 1): {handover_path}\n"
@@ -486,6 +497,6 @@ def build_bootstrap_prompt(
         f"Respect `owned_paths` boundaries, the ban on `.env*`/shared manifests, and the ban on mutative Git or deploy commands. "
         f"Execute the first step, update `stato_5_voci.html` on every reply, and report back to the Orchestrator "
         f"using the fixed 4-line format (Status 🟢/🟡/❌/✅, Done so far, Blockers/Decisions, Next step) "
-        f"applying the rollover rule at {soft_compacts}-{max_compacts} `/compact`."
+        f"applying the rollover rule at {soft_compacts}-{max_compacts} `/compact`.{wave_rule}"
     )
 
