@@ -295,6 +295,260 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertNotIn("2-Wave", docs_handover)
         self.assertNotIn("2-Wave", captured_prompts["child-docs"])
 
+    def test_05_v2_1_unified_chat_titles_all_roles_it_en_and_fallbacks(self) -> None:
+        # 1. All 5 roles in English (generation=1 -> no (P1); generation>1 -> (P<N>))
+        self.assertEqual(
+            reg_lib.format_chat_title("Acme Corp", "director", "operations", "Roadmap 2027", lang="en"),
+            "DIRECTOR | Acme Corp — Roadmap 2027",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Acme Corp", "director", "operations", "Acme Corp", generation=2, lang="en"),
+            "DIRECTOR | Acme Corp — General Command (P2)",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Demo App", "release_regia", "devops_infra", "Cloud Run", lang="en"),
+            "RELEASE | Demo App — Cloud Run",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Demo App", "release", "devops_infra", "", generation=3, lang="en"),
+            "RELEASE | Demo App — Deploy (P3)",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Partner Alpha", "orchestrator", "custom", "API Migration", lang="en"),
+            "ORCH | Partner Alpha — API Migration",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Partner Alpha", "regia", "custom", "Partner Alpha", generation=1, lang="en"),
+            "ORCH | Partner Alpha — Coordination",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Demo App", "child", "frontend", "Settings UI", seq_label="*1", lang="en"),
+            "Dept 1 | Demo App — Settings UI",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Demo App", "figlio", "backend", "Demo App", generation=6, seq_label="*11", lang="en"),
+            "Dept 11 | Demo App — Task (P6)",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Demo App", "grandchild", "qa_testing", "Smoke Suite", generation=2, seq_label="*2.1", lang="en"),
+            "Dept 2.1 | Demo App — Smoke Suite (P2)",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Personal", "single", "custom", "Quarterly Audit", lang="en"),
+            "Personal — Quarterly Audit",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Personal", "standalone", "custom", "Quarterly Audit", generation=2, lang="en"),
+            "Personal — Quarterly Audit (P2)",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title("Antigravity", None, "custom", "", lang="en"),
+            "Antigravity — Task",
+        )
+
+        # 2. All 5 roles in Italian via DEFAULT_LANGUAGE="it" and explicit lang="it"
+        cfg_it = Path(os.environ["GOD_MODE_LOCAL_CONFIG"])
+        cfg_it.write_text(json.dumps({"language": "it"}), encoding="utf-8")
+        reg_lib.reload_config()
+        try:
+            self.assertEqual(reg_lib.DEFAULT_LANGUAGE, "it")
+            self.assertEqual(
+                reg_lib.format_chat_title("Acme Corp", "director", "operations", "Acme Corp"),
+                "DIRETTORE | Acme Corp — Comando Generale",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Acme Corp", "director", "operations", "Direttore - Governance", generation=2),
+                "DIRETTORE | Acme Corp — Governance (P2)",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Demo App", "rilasci", "devops_infra", "Rilasci"),
+                "RILASCI | Demo App — Deploy",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Demo App", "release_regia", "devops_infra", "Rilasci - Produzione", generation=2),
+                "RILASCI | Demo App — Produzione (P2)",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Partner Alpha", "regia", "custom", "Partner Alpha"),
+                "REGIA | Partner Alpha — Coordinamento",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Partner Alpha", "regia", "custom", "[R2] Regia: Piano Lancio", generation=2),
+                "REGIA | Partner Alpha — Piano Lancio (P2)",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Demo App", "figlio", "frontend", "Modale Utenti", seq_label="*3"),
+                "Reparto 3 | Demo App — Modale Utenti",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Demo App", "nipote", "qa_testing", "Test E2E", generation=4),
+                "Reparto 1.1 | Demo App — Test E2E (P4)",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title(
+                    "Demo App", "figlio", "backend", "Webhook Sync",
+                    cross_project_name="Partner Alpha", seq_label="*2",
+                ),
+                "Reparto 2 | Demo App>Partner Alpha — Webhook Sync",
+            )
+            self.assertEqual(
+                reg_lib.format_chat_title("Personal", "plain", "custom", "Revisione Budget", generation=2),
+                "Personal — Revisione Budget (P2)",
+            )
+        finally:
+            cfg_it.unlink(missing_ok=True)
+            reg_lib.reload_config()
+
+        # 3. Explicit human project_tag override vs machine CamelCase project_tag ignored in visible title
+        self.assertEqual(
+            reg_lib.format_chat_title(
+                "Backend Monorepo", "regia", "custom", "Core API",
+                project_tag="Partner Alpha", lang="en",
+            ),
+            "ORCH | Partner Alpha — Core API",
+        )
+        self.assertEqual(
+            reg_lib.format_chat_title(
+                "Demo App", "regia", "custom", "Core API",
+                project_tag="DemoApp", lang="en",
+            ),
+            "ORCH | Demo App — Core API",
+        )
+        tags = reg_lib.format_chat_tags("gm-v21", "Demo App", "release_regia", "devops_infra", "release", generation=2)
+        self.assertIn("tag:DemoApp", tags)
+        self.assertIn("seq:0", tags)
+        self.assertIn("r2", tags)
+
+    def test_06_v2_1_parse_chat_title_backward_compat_and_multi_rollover(self) -> None:
+        # 1. Parse v2.1 across IT/EN roles and (P<N>) / (Parte <N>) / (Part <N>)
+        cases_v21 = [
+            (
+                "DIRETTORE | Acme Corp — Comando Generale",
+                {"role": "director", "seq_label": "**D", "generation": 1, "project_tag": "Acme Corp", "topic": "Comando Generale"},
+            ),
+            (
+                "DIRECTOR | Acme Corp — Roadmap (P2)",
+                {"role": "director", "seq_label": "**D", "generation": 2, "project_tag": "Acme Corp", "topic": "Roadmap"},
+            ),
+            (
+                "RILASCI | Demo App — Deploy (Parte 3)",
+                {"role": "release_regia", "seq_label": "*0", "generation": 3, "project_tag": "Demo App", "topic": "Deploy"},
+            ),
+            (
+                "RELEASE | Demo App — Cloud Run (Part 4)",
+                {"role": "release_regia", "seq_label": "*0", "generation": 4, "project_tag": "Demo App", "topic": "Cloud Run"},
+            ),
+            (
+                "REGIA | Partner Alpha — Piano Lancio (P2)",
+                {"role": "orchestrator", "seq_label": "*0", "generation": 2, "project_tag": "Partner Alpha", "topic": "Piano Lancio"},
+            ),
+            (
+                "ORCH | Partner Alpha — Main Plan",
+                {"role": "orchestrator", "seq_label": "*0", "generation": 1, "project_tag": "Partner Alpha", "topic": "Main Plan"},
+            ),
+            (
+                "Reparto 11 | Demo App — Settings UI (P5)",
+                {"role": "child", "seq_label": "*11", "generation": 5, "project_tag": "Demo App", "topic": "Settings UI"},
+            ),
+            (
+                "Dept 2.1 | Demo App — Smoke Suite (P2)",
+                {"role": "grandchild", "seq_label": "*2.1", "generation": 2, "project_tag": "Demo App", "topic": "Smoke Suite"},
+            ),
+        ]
+        for raw_t, expected in cases_v21:
+            p = reg_lib.parse_chat_title(raw_t)
+            self.assertTrue(p["is_god_mode"], raw_t)
+            self.assertEqual(p["format_version"], "v2.1", raw_t)
+            self.assertIsNone(p["area"], raw_t)
+            self.assertIsNone(p["date_code"], raw_t)
+            for k, v in expected.items():
+                self.assertEqual(p[k], v, f"{raw_t} -> {k}")
+
+        # 2. Parse v2.0, v1.4, legacy_v1_1, and plain without regression
+        p_v20 = reg_lib.parse_chat_title("**D AcmeCorp R2 — Director Roadmap")
+        self.assertEqual((p_v20["format_version"], p_v20["role"], p_v20["seq_label"], p_v20["generation"], p_v20["topic"]),
+                         ("v2.0", "director", "**D", 2, "Roadmap"))
+
+        p_v14_orch = reg_lib.parse_chat_title("*0 DemoApp R2 — Regia Piano Lancio")
+        self.assertEqual((p_v14_orch["format_version"], p_v14_orch["role"], p_v14_orch["seq_label"], p_v14_orch["generation"], p_v14_orch["topic"]),
+                         ("v1.4", "orchestrator", "*0", 2, "Piano Lancio"))
+
+        p_v14_child = reg_lib.parse_chat_title("*1 DemoApp R2 · Frontend — Settings UI")
+        self.assertEqual((p_v14_child["format_version"], p_v14_child["role"], p_v14_child["seq_label"], p_v14_child["area"], p_v14_child["generation"]),
+                         ("v1.4", "child", "*1", "Frontend", 2))
+
+        p_v14_gc = reg_lib.parse_chat_title("*2.1 DemoApp · QA/Test — Smoke Suite")
+        self.assertEqual((p_v14_gc["format_version"], p_v14_gc["role"], p_v14_gc["seq_label"], p_v14_gc["area"], p_v14_gc["generation"]),
+                         ("v1.4", "grandchild", "*2.1", "QA/Test", 1))
+
+        p_v11 = reg_lib.parse_chat_title("[GM | DemoApp | REGIA *0 R2 | 261204] Main Topic")
+        self.assertEqual((p_v11["format_version"], p_v11["role"], p_v11["seq_label"], p_v11["generation"], p_v11["date_code"], p_v11["topic"]),
+                         ("legacy_v1_1", "orchestrator", "*0", 2, "261204", "Main Topic"))
+
+        p_plain = reg_lib.parse_chat_title("Personal — Quick Notes")
+        self.assertFalse(p_plain["is_god_mode"])
+        self.assertEqual(p_plain["format_version"], "plain")
+        self.assertEqual(p_plain["topic"], "Personal — Quick Notes")
+
+        # 3. Multi-rollover P1 -> P2 -> P3 -> P4 and upgrade from v1.1 / v1.4 / v2.0 without duplicate prefixes or (P<N>)
+        t1 = reg_lib.format_chat_title("Demo App", "regia", "custom", "Launch Plan", generation=1, lang="it")
+        self.assertEqual(t1, "REGIA | Demo App — Launch Plan")
+        t2 = reg_lib.format_chat_title("Demo App", "regia", "custom", t1, generation=2, lang="it")
+        self.assertEqual(t2, "REGIA | Demo App — Launch Plan (P2)")
+        t3 = reg_lib.format_chat_title("Demo App", "regia", "custom", t2, generation=3, lang="it")
+        self.assertEqual(t3, "REGIA | Demo App — Launch Plan (P3)")
+        t4 = reg_lib.format_chat_title("Demo App", "regia", "custom", "REGIA | Demo App — Launch Plan (Parte 3)", generation=4, lang="it")
+        self.assertEqual(t4, "REGIA | Demo App — Launch Plan (P4)")
+
+        from_v20 = reg_lib.format_chat_title("Acme Corp", "director", "operations", "**D AcmeCorp R2 — Director Acme Corp", generation=3, lang="en")
+        self.assertEqual(from_v20, "DIRECTOR | Acme Corp — General Command (P3)")
+        from_v14 = reg_lib.format_chat_title("Demo App", "figlio", "frontend", "*2 DemoApp R2 · Frontend — Settings UI", generation=3, lang="en")
+        self.assertEqual(from_v14, "Dept 2 | Demo App — Settings UI (P3)")
+        from_v11 = reg_lib.format_chat_title("Demo App", "regia", "custom", "[GM | DemoApp | REGIA *0 R2 | 261204] Main Topic", generation=3, lang="en")
+        self.assertEqual(from_v11, "ORCH | Demo App — Main Topic (P3)")
+        standalone_p3 = reg_lib.format_chat_title("Personal", "single", "custom", "Personal — Tax Notes (P2)", generation=3, lang="en")
+        self.assertEqual(standalone_p3, "Personal — Tax Notes (P3)")
+
+    def test_07_v2_1_cli_release_regia_and_workstream_rollover_p2_p3(self) -> None:
+        ws = self.base / "ws_roll_v21"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / ".firebaserc").write_text(json.dumps({"projects": {"default": "demo-app-prod"}}), encoding="utf-8")
+        st_dir = self.base / "state_roll_v21"
+
+        rc_init, out_init = self._run_gm_json([
+            "init", "--state-dir", str(st_dir), "--project-title", "Demo App",
+            "--orchestrator-id", "orch-v21-p1", "--project-id", "proj-v21", "--workspace", str(ws),
+        ])
+        self.assertEqual(rc_init, 0)
+        self.assertEqual(out_init["regia_title"], "ORCH | Demo App — Coordination")
+
+        rc_rr, out_rr = self._run_gm_json(["release-regia-set", "--chat-id", "orch-v21-p1", "--json"])
+        self.assertEqual(rc_rr, 0)
+        self.assertEqual(out_rr["record"]["regia_title"], "RELEASE | Demo App — Deploy")
+
+        handover_orch = st_dir / "HANDOVER_0_orchestrator.md"
+        handover_orch.write_text("# Handover\n" + ("Release control tower active. " * 5), encoding="utf-8")
+
+        seq_ids = iter(["orch-v21-p2", "orch-v21-p3"])
+
+        def _fake_rpc(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": next(seq_ids)}}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_fake_rpc):
+            rc_r2, out_r2 = self._run_gm_json([
+                "rollover", "--state-dir", str(st_dir), "--self", "--reason", "Context saturation P1->P2",
+            ])
+            self.assertEqual(rc_r2, 0)
+            self.assertEqual(out_r2["title"], "RELEASE | Demo App — Deploy (P2)")
+
+            rc_r3, out_r3 = self._run_gm_json([
+                "rollover", "--state-dir", str(st_dir), "--self", "--reason", "Context saturation P2->P3",
+            ])
+            self.assertEqual(rc_r3, 0)
+            self.assertEqual(out_r3["title"], "RELEASE | Demo App — Deploy (P3)")
+
 
 if __name__ == "__main__":
     unittest.main()

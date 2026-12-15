@@ -12,7 +12,7 @@ All top-level CLI entry-points remain 100% backward compatible (`scripts/god_mod
 | :--- | :--- |
 | `gm_core/config.py` | Runtime path resolution, out-of-repo `god-mode-local.json` loading, built-in domains, presets |
 | `gm_core/storage.py` | Atomic JSON writes (`os.replace`), cross-platform file locks, corrupt registry backup/recovery, `prod_paths` & secret file checks |
-| `gm_core/naming.py` | Compact v1.4 titles (`*0 Tag — Orch Topic`), legacy `[GM \| ...]` parser, `annotations.tags`, sequence allocation, health thresholds |
+| `gm_core/naming.py` | Unified v2.1 titles (`ROLE \| Entity — Short Topic (P<N>)`), multi-version parser (`v2.1` / `v2.0` / `v1.4` / legacy `[GM \| ...]`), `annotations.tags`, sequence allocation, health thresholds |
 | `gm_core/adapters.py` | `ConversationService` Connect HTTP+JSON client, `ExternalTerminalError`, `transcriptPath` multi-edition resolution, passive server-restart detection, desktop notifications |
 | `gm_core/bridge_locks.py` | Cross-project disk bridge (`bridge/inbox/` + `0700` sandbox spool), hop circuit breaker (`MAX_ROUTING_HOPS=2`), TTL resource lease locks, alert spools |
 | `gm_core/doctor.py` | `doctor [--access] [--repair]`, `access-record`, `access-status`, `bootstrap` auto-detector |

@@ -95,14 +95,20 @@ def _sync_tree_into_global_registry(state: dict) -> None:
         regia_existing = nodes.get(active_regia_id) or {}
         regia_created = regia_existing.get("created_at") or state.get("created_at") or storage.now_iso()
         regia_dcode = regia_existing.get("date_code") or naming.compact_date_code(regia_created)
+        from gm_core import entity_director as _ed_mod
+        is_rel_regia = _ed_mod.is_root_active_release_regia(reg, root_id)
+        orch_role = "release_regia" if is_rel_regia else "regia"
         regia_topic = state.get("regia_topic") or proj_name
-        regia_title = state.get("regia_formatted_title") or naming.format_chat_title(
+        stored_rtitle = state.get("regia_formatted_title")
+        if is_rel_regia and stored_rtitle and naming.parse_chat_title(stored_rtitle).get("role") == "orchestrator":
+            stored_rtitle = None
+        regia_title = stored_rtitle or naming.format_chat_title(
             proj_name,
-            "regia",
+            orch_role,
             "custom",
             regia_topic,
             generation=regia_gen,
-            project_tag=proj_tag,
+            project_tag=state.get("project_label") or proj_tag,
             seq_label="*0",
             date_code=regia_dcode,
         )
@@ -203,7 +209,7 @@ def _sync_tree_into_global_registry(state: dict) -> None:
                 c["title"],
                 generation=int(c.get("generation") or 1),
                 cross_project_name=c_pname if (c_pid and proj_id and c_pid != proj_id) else None,
-                project_tag=proj_tag,
+                project_tag=state.get("project_label") or proj_tag,
                 seq_label=c_seq_label,
                 date_code=c_dcode,
             )
@@ -343,7 +349,8 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     group_id = f"gm-{uuid.uuid4().hex[:8]}"
     proj_title = args.project_title.strip()
-    proj_tag = naming.make_project_tag(getattr(args, "project_tag", None) or proj_title, 16)
+    raw_proj_tag = str(getattr(args, "project_tag", None) or "").strip()
+    proj_tag = naming.make_project_tag(raw_proj_tag or proj_title, 16)
     regia_topic = (getattr(args, "topic", None) or proj_title).strip()
     created_at = storage.now_iso()
     date_code = naming.compact_date_code(created_at)
@@ -353,7 +360,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "custom",
         regia_topic,
         generation=1,
-        project_tag=proj_tag,
+        project_tag=raw_proj_tag or proj_tag,
         seq_label="*0",
         date_code=date_code,
     )
@@ -363,6 +370,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "schema_version": cfg.CURRENT_SCHEMA_VERSION,
         "project_title": proj_title,
         "project_tag": proj_tag,
+        **({"project_label": raw_proj_tag} if raw_proj_tag else {}),
         "project_type": (getattr(args, "project_type", None) or "auto").strip(),
         "regia_topic": regia_topic,
         "next_seq": 1,
@@ -454,7 +462,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if spec.get("project_type"):
         state["project_type"] = str(spec["project_type"]).strip()
     if spec.get("project_tag"):
-        state["project_tag"] = naming.make_project_tag(str(spec["project_tag"]).strip(), 16)
+        state["project_label"] = str(spec["project_tag"]).strip()
+        state["project_tag"] = naming.make_project_tag(state["project_label"], 16)
     proj_tag = state.get("project_tag") or naming.make_project_tag(state["project_title"], 16)
     state["project_tag"] = proj_tag
     next_seq = max(
@@ -519,7 +528,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             c_full["title"],
             generation=c_full["generation"],
             cross_project_name=c_full["target_project_name"] if is_cross else None,
-            project_tag=proj_tag,
+            project_tag=state.get("project_label") or proj_tag,
             seq_label=seq_label,
             date_code=dcode,
         )

@@ -103,7 +103,7 @@ python3 scripts/god_mode.py bootstrap --apply --state-dir /tmp/gm_demo
 
 ## Compact Titles, Status Bar & Zero-Leak Privacy
 
-- **Readable Sidebar Titles:** New threads use compact titles (`*0 Core — Orch Topic`, `*1 Core · Frontend — Settings UI`) while `gm`, `tag:...`, `role:...`, `domain:...`, `seq:...`, and `date:...` live in `annotations.tags` (with full backward compatibility for legacy `[GM | ...]` titles).
+- **Readable Sidebar Titles (v2.1):** Threads use natural-spaced unified titles (`DIRECTOR | Acme Corp — General Command`, `RELEASE | Demo App — Deploy`, `ORCH | Demo App — Main Plan`, `Dept 1 | Demo App — Settings UI (P2)`, or IT `DIRETTORE |`, `RILASCI |`, `REGIA |`, `Reparto 1 |`) while machine tags (`gm`, `tag:...`, `role:...`, `domain:...`, `seq:...`, `date:...`) live in `annotations.tags`, with 100% backward compatibility for `v2.0`, `v1.4`, and legacy `[GM | ...]` titles.
 - **5-Box Status Bar (`scripts/update_status_bar.py`):** Shows `Compact X/3`, explicit memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` & `hook_errors.log` warning banners, and `FOLDER MOVED` / `CARTELLA SPOSTATA` with a 1-line **File -> Open Folder** hint instead of alarming generic errors when a directory moves.
 - **Validated Access Semaphore (`doctor --access` / `access-record`):** Tracks service login readiness (`OK` vs `LOGIN_REQUIRED`) in `chmod 0600` local runtime JSON without storing passwords or cookies, plus read-only MCP server names from `mcp_config.json`.
 - **Private Local Overrides:** Store custom domains, environment isolation pairs, and language (`en` / `it`) outside the repo in `~/.gemini/config/god-mode-local.json` (`python3 scripts/god_mode.py setup-local`).

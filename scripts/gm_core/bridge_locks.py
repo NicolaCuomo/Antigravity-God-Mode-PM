@@ -334,7 +334,9 @@ def route_topic(
             continue
         if node.get("status") in ("DONE", "ARCHIVED"):
             continue
-        if node.get("role") in ("regia", "orchestrator"):
+        if str(node.get("role") or "").strip().lower() in (
+            "regia", "orchestrator", "orch", "release_regia", "rilasci", "release", "director", "direttore"
+        ):
             continue
         t_meta = trees.get(node.get("root_chat_id") or "") or {}
         if t_meta.get("status") == "CLOSED":

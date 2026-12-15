@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compact v1.4 sidebar title formatting, legacy [GM | ...] parsing, tags, and model policies."""
+"""Unified v2.1 sidebar title formatting, multi-version title parsing, tags, and model policies."""
 
 import re
 import time
@@ -7,6 +7,24 @@ import uuid
 
 from gm_core import config as cfg
 
+ORCHESTRATOR_ROLES = ("regia", "orchestrator", "orch", "release_regia", "rilasci", "release")
+RELEASE_ROLES = ("release_regia", "rilasci", "release")
+DIRECTOR_ROLES = ("director", "direttore")
+GRANDCHILD_ROLES = ("nipote", "grandchild")
+STANDALONE_ROLES = ("single", "standalone", "plain", "")
+
+_V21_TITLE_RX = re.compile(
+    r"^(?P<role_head>DIRETTORE|DIRECTOR|RILASCI|RELEASE|REGIA|ORCH(?:ESTRATOR)?|(?:Reparto|Dept)\s+(?P<seq>\d+(?:\.\d+)?))\s*\|\s*(?P<entity>.+?)\s+—\s+(?P<topic>.+)$",
+    re.IGNORECASE,
+)
+_PART_SUFFIX_SINGLE_RX = re.compile(
+    r"\s*\((?:P|Parte\s+|Part\s+)(?P<gen>\d+)\)\s*$",
+    re.IGNORECASE,
+)
+_REDUNDANT_TOPIC_PREFIX_RX = re.compile(
+    r"^(?:(?:Director|Direttore|Orchestrator|Regia|Orch|Rilasci|Release)\b(?:\s+[-:|—]\s*|\s*[:|—]\s*|\s+|$)|\[R\d+\]\s*)+",
+    re.IGNORECASE,
+)
 _LEGACY_TITLE_RX = re.compile(
     r"^\[GM\s*\|\s*(?P<tag>[^|\]]+?)\s*(?:\|\s*(?P<role_seq>[^|\]]+?)\s*(?:\|\s*(?P<area_or_date>[^|\]]+?)\s*(?:\|\s*(?P<date>[^\]]+?))?)?)?\]\s*(?P<topic>.*)$"
 )
@@ -78,18 +96,19 @@ def compact_date_code(iso_ts: str | None = None) -> str:
 
 
 def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None = None, role: str = "figlio") -> tuple[int, str]:
-    """Allocates the next progressive asterisk sequence (*1, *2, *3 for children; *2.1 for grandchildren)."""
+    """Allocates the next progressive sequence (*1, *2, *3 for children; *2.1 for grandchildren)."""
     trees = reg.get("trees") or {}
     nodes = reg.get("nodes") or {}
     tree = trees.get(root_chat_id) or {}
+    role_norm = str(role or "").strip().lower()
 
-    if role == "director":
+    if role_norm in DIRECTOR_ROLES:
         return 0, "**D"
 
-    if role in ("regia", "orchestrator"):
+    if role_norm in ORCHESTRATOR_ROLES:
         return 0, "*0"
 
-    if role in ("nipote", "grandchild") and parent_chat_id:
+    if role_norm in GRANDCHILD_ROLES and parent_chat_id:
         pnode = nodes.get(parent_chat_id) or {}
         p_seq_raw = str(pnode.get("seq_label") or "").lstrip("*")
         if not p_seq_raw:
@@ -97,20 +116,21 @@ def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None
             p_seq_raw = str(p_num)
         existing_subs = [
             n for n in nodes.values()
-            if n.get("parent_chat_id") == parent_chat_id and n.get("role") in ("nipote", "grandchild")
+            if n.get("parent_chat_id") == parent_chat_id and str(n.get("role") or "").strip().lower() in GRANDCHILD_ROLES
         ]
         next_sub = max(int(pnode.get("next_sub_seq") or 1), len(existing_subs) + 1)
         return next_sub, f"*{p_seq_raw}.{next_sub}"
 
+    non_top_child_roles = frozenset((*ORCHESTRATOR_ROLES, *DIRECTOR_ROLES, *GRANDCHILD_ROLES))
     existing_children = [
         n for n in nodes.values()
         if n.get("root_chat_id") == root_chat_id
-        and n.get("role") not in ("regia", "orchestrator", "director", "nipote", "grandchild")
+        and str(n.get("role") or "").strip().lower() not in non_top_child_roles
         and not n.get("superseded_by")
     ]
     max_seq = 0
     for n in nodes.values():
-        if n.get("root_chat_id") == root_chat_id and n.get("role") not in ("regia", "orchestrator", "director", "nipote", "grandchild"):
+        if n.get("root_chat_id") == root_chat_id and str(n.get("role") or "").strip().lower() not in non_top_child_roles:
             try:
                 max_seq = max(max_seq, int(n.get("seq_num") or 0))
             except (TypeError, ValueError):
@@ -119,10 +139,103 @@ def next_tree_child_seq(reg: dict, root_chat_id: str, parent_chat_id: str | None
     return next_seq, f"*{next_seq}"
 
 
+def _extract_part_suffix(raw_topic: str) -> tuple[str, int]:
+    """Extracts trailing (P<N>) / (Parte <N>) / (Part <N>) generation suffix without leaving duplicates."""
+    text = str(raw_topic or "").strip()
+    gen = 1
+    found = False
+    while True:
+        m = _PART_SUFFIX_SINGLE_RX.search(text)
+        if not m:
+            break
+        cand = text[: m.start()].strip()
+        if not cand:
+            break
+        if not found:
+            gen = int(m.group("gen") or 1)
+            found = True
+        text = cand
+    return text, gen
+
+
+def _strip_all_part_suffixes(raw_topic: str) -> str:
+    text = str(raw_topic or "").strip()
+    while True:
+        m = _PART_SUFFIX_SINGLE_RX.search(text)
+        if not m:
+            break
+        text = text[: m.start()].strip()
+    return text
+
+
+def _clean_entity_text(raw: str | None) -> str:
+    cleaned = str(raw or "").replace("—", "-")
+    cleaned = re.sub(r"[\[\]|>]+", " ", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _resolve_human_entity(project_title: str, project_tag: str | None) -> str:
+    """Resolves human-readable entity/brand label with natural spaces, ignoring machine CamelCase squeezes."""
+    pt = _clean_entity_text(project_title)
+    tag = _clean_entity_text(project_tag)
+    if tag and pt:
+        if " " not in tag and tag != pt and tag in (
+            make_project_tag(pt, 12),
+            make_project_tag(pt, 16),
+            make_project_tag(pt, 64),
+        ):
+            return pt
+        return tag
+    return tag or pt or "Project"
+
+
+def _extract_dept_seq(seq_label: str | None, parsed_seq: str | None, is_grandchild: bool) -> str:
+    for candidate in (seq_label, parsed_seq):
+        raw_s = str(candidate or "").strip()
+        if not raw_s:
+            continue
+        m = re.search(r"(\d+(?:\.\d+)?)", raw_s)
+        if m and m.group(1) != "0":
+            return m.group(1)
+    return "1.1" if is_grandchild else "1"
+
 
 def parse_chat_title(raw_title: str) -> dict:
-    """Parses v2.0 Director titles (**D Tag — Director Name), v1.4 compact titles, and legacy [GM | ...] titles."""
+    """Parses v2.1 unified titles, v2.0 Director titles, v1.4 compact titles, and legacy [GM | ...] titles."""
     raw = str(raw_title or "").strip()
+
+    m_v21 = _V21_TITLE_RX.match(raw)
+    if m_v21:
+        role_head = m_v21.group("role_head").strip()
+        seq_val = (m_v21.group("seq") or "").strip()
+        entity = m_v21.group("entity").strip()
+        raw_topic = m_v21.group("topic").strip()
+        topic, gen = _extract_part_suffix(raw_topic)
+        up_head = role_head.upper()
+        if up_head in ("DIRETTORE", "DIRECTOR"):
+            role = "director"
+            seq_label = "**D"
+        elif up_head in ("RILASCI", "RELEASE"):
+            role = "release_regia"
+            seq_label = "*0"
+        elif up_head in ("REGIA", "ORCH", "ORCHESTRATOR"):
+            role = "orchestrator"
+            seq_label = "*0"
+        else:
+            role = "grandchild" if "." in seq_val else "child"
+            seq_label = f"*{seq_val}"
+        return {
+            "is_god_mode": True,
+            "format_version": "v2.1",
+            "project_tag": entity,
+            "role": role,
+            "seq_label": seq_label,
+            "generation": gen,
+            "area": None,
+            "date_code": None,
+            "topic": topic,
+        }
+
     m_dir = _DIRECTOR_TITLE_RX.match(raw)
     if m_dir:
         tag = m_dir.group("tag").strip()
@@ -227,10 +340,9 @@ def parse_chat_title(raw_title: str) -> dict:
     }
 
 
-
 def format_chat_title(
     project_title: str,
-    role: str,
+    role: str | None,
     domain: str,
     title: str,
     generation: int = 1,
@@ -240,44 +352,85 @@ def format_chat_title(
     project_tag: str | None = None,
     seq_label: str | None = None,
     date_code: str | None = None,
+    lang: str | None = None,
 ) -> str:
-    """Builds compact v1.4 sidebar titles (*0 Tag — Orch Topic / *N Tag · Area — Topic); metadata lives in annotations.tags."""
-    _ = parent_label, date_code
-    tag = make_project_tag(project_tag or project_title, 12)
+    """Builds unified v2.1 sidebar titles (`ROLE | Entity — Short Topic (P<N>)`); machine tags live in annotations.tags."""
+    _ = domain, parent_label, date_code
+    role_norm = str(role or "").strip().lower()
+    eff_lang = str(lang if lang is not None else (cfg.DEFAULT_LANGUAGE or "en")).strip().lower()
+    is_it = eff_lang == "it"
+
+    raw_entity = _resolve_human_entity(project_title, project_tag)
+    cross_clean = _clean_entity_text(cross_project_name)
+    has_cross = bool(
+        cross_clean
+        and cross_clean.lower() != raw_entity.lower()
+        and role_norm not in (*DIRECTOR_ROLES, *ORCHESTRATOR_ROLES, *STANDALONE_ROLES)
+    )
+    if has_cross:
+        entity_part = f"{compact_label(raw_entity, 16)}>{compact_label(cross_clean, 14)}"
+    else:
+        entity_part = compact_label(raw_entity, 24)
+
     parsed = parse_chat_title(str(title or ""))
     raw_topic = parsed["topic"] if parsed["is_god_mode"] else str(title or "")
-    clean_title = re.sub(
-        r"^(?:Director\s*-\s*|Director\s+|Orchestrator\s*-\s*|Regia\s*-\s*|Orch\s+|Regia\s+|\[R\d+\]\s*)+",
-        "",
-        raw_topic,
-    ).strip() or "Task"
-    topic_short = compact_label(clean_title, 24)
-    gen_tag = f" R{int(generation)}" if int(generation or 1) > 1 else ""
-    is_it = cfg.DEFAULT_LANGUAGE == "it"
+    clean_topic = _strip_all_part_suffixes(raw_topic)
+    if not parsed["is_god_mode"] and raw_entity:
+        entity_prefix = f"{raw_entity} — "
+        if clean_topic.lower().startswith(entity_prefix.lower()):
+            clean_topic = clean_topic[len(entity_prefix):].strip()
+    clean_topic = _REDUNDANT_TOPIC_PREFIX_RX.sub("", clean_topic).strip()
+    clean_topic = _strip_all_part_suffixes(clean_topic)
 
-    if role == "director":
-        seq = seq_label or "**D"
-        return f"{seq} {tag}{gen_tag} — Director {topic_short}"
+    entity_aliases = {
+        a.lower()
+        for a in (
+            raw_entity,
+            entity_part,
+            _clean_entity_text(project_title),
+            _clean_entity_text(project_tag),
+            make_project_tag(raw_entity, 64),
+            make_project_tag(raw_entity, 16),
+            make_project_tag(raw_entity, 12),
+        )
+        if a
+    }
+    if role_norm in RELEASE_ROLES and clean_topic.lower() in ("coordination", "coordinamento"):
+        clean_topic = ""
 
-    if role in ("regia", "orchestrator"):
-        seq = seq_label or "*0"
-        role_word = "Regia" if is_it else "Orch"
-        return f"{seq} {tag}{gen_tag} — {role_word} {topic_short}"
+    if not clean_topic or clean_topic.lower() in entity_aliases:
+        if role_norm in DIRECTOR_ROLES:
+            clean_topic = "Comando Generale" if is_it else "General Command"
+        elif role_norm in RELEASE_ROLES:
+            clean_topic = "Deploy"
+        elif role_norm in ORCHESTRATOR_ROLES:
+            clean_topic = "Coordinamento" if is_it else "Coordination"
+        else:
+            clean_topic = "Task"
 
-    dom_label = cfg.DOMAIN_LABELS.get(domain, domain.replace("_", " ").title())
-    if cross_project_name:
-        target_tag = make_project_tag(cross_project_name, 10)
-        area = f"{dom_label}>{target_tag}"
-    else:
-        area = dom_label
+    topic_short = compact_label(clean_topic, 28)
+    gen_num = int(generation or 1)
+    part_suffix = f" (P{gen_num})" if gen_num > 1 else ""
 
-    if role in ("nipote", "grandchild"):
-        seq = seq_label or "*1.1"
-        return f"{seq} {tag}{gen_tag} · {area} — {topic_short}"
+    if role_norm in STANDALONE_ROLES:
+        return f"{entity_part} — {topic_short}{part_suffix}"
 
-    seq = seq_label or "*1"
-    return f"{seq} {tag}{gen_tag} · {area} — {topic_short}"
+    if role_norm in DIRECTOR_ROLES:
+        role_word = "DIRETTORE" if is_it else "DIRECTOR"
+        return f"{role_word} | {entity_part} — {topic_short}{part_suffix}"
 
+    if role_norm in RELEASE_ROLES:
+        role_word = "RILASCI" if is_it else "RELEASE"
+        return f"{role_word} | {entity_part} — {topic_short}{part_suffix}"
+
+    if role_norm in ORCHESTRATOR_ROLES:
+        role_word = "REGIA" if is_it else "ORCH"
+        return f"{role_word} | {entity_part} — {topic_short}{part_suffix}"
+
+    is_grandchild = role_norm in GRANDCHILD_ROLES
+    seq_clean = _extract_dept_seq(seq_label, parsed.get("seq_label"), is_grandchild)
+    dept_word = "Reparto" if is_it else "Dept"
+    return f"{dept_word} {seq_clean} | {entity_part} — {topic_short}{part_suffix}"
 
 
 def format_chat_tags(
@@ -294,7 +447,15 @@ def format_chat_tags(
 ) -> list[str]:
     tag = make_project_tag(project_tag or project_title, 16)
     dcode = compact_date_code(date_code)
-    default_seq = "**D" if role == "director" else ("*0" if role in ("regia", "orchestrator") else "*1")
+    role_norm = str(role or "").strip().lower()
+    if role_norm in DIRECTOR_ROLES:
+        default_seq = "**D"
+    elif role_norm in ORCHESTRATOR_ROLES:
+        default_seq = "*0"
+    elif role_norm in GRANDCHILD_ROLES:
+        default_seq = "*1.1"
+    else:
+        default_seq = "*1"
     seq_val = (seq_label or default_seq).lstrip("*")
     return [
         "gm",

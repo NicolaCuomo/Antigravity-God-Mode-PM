@@ -556,7 +556,9 @@ def _check_regia_commit_gate(
     coding_children = [
         n for n in (reg.get("nodes") or {}).values()
         if n.get("root_chat_id") == root_id
-        and n.get("role") not in ("regia", "orchestrator")
+        and str(n.get("role") or "").strip().lower() not in (
+            "regia", "orchestrator", "orch", "release_regia", "rilasci", "release", "director", "direttore"
+        )
         and n.get("domain") in reg_lib.HEAVY_CODING_DOMAINS
     ]
     if not coding_children:

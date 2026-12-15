@@ -550,11 +550,18 @@ class GodModeV14TestSuite(unittest.TestCase):
             generation=2,
             seq_label="*1",
         )
-        self.assertEqual(compact, "*1 LaunchApp R2 · Frontend — Build Header")
+        self.assertEqual(compact, "Dept 1 | Launch App — Build Header (P2)")
         parsed_new = reg_lib.parse_chat_title(compact)
+        self.assertEqual(parsed_new["format_version"], "v2.1")
         self.assertEqual(parsed_new["seq_label"], "*1")
         self.assertEqual(parsed_new["role"], "child")
         self.assertEqual(parsed_new["generation"], 2)
+
+        parsed_v14 = reg_lib.parse_chat_title("*1 LaunchApp R2 · Frontend — Build Header")
+        self.assertEqual(parsed_v14["format_version"], "v1.4")
+        self.assertEqual(parsed_v14["seq_label"], "*1")
+        self.assertEqual(parsed_v14["role"], "child")
+        self.assertEqual(parsed_v14["generation"], 2)
 
         parsed_legacy = reg_lib.parse_chat_title("[GM | Launch App | Gen2 > Backend] API Work")
         self.assertEqual(parsed_legacy["project_tag"], "Launch App")

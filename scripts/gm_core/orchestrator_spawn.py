@@ -36,7 +36,7 @@ def _spawn_one_cantiere(state: dict, c: dict, git_snapshot: str = "") -> dict:
         c["title"],
         generation=gen,
         cross_project_name=c.get("target_project_name") if is_cross else None,
-        project_tag=proj_tag,
+        project_tag=state.get("project_label") or proj_tag,
         seq_label=seq_label,
         date_code=dcode,
     )
@@ -110,13 +110,17 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     state["project_tag"] = proj_tag
     regia_dcode = state.get("date_code") or naming.compact_date_code(state.get("created_at"))
     regia_topic = state.get("regia_topic") or state["project_title"]
+    from gm_core import entity_director
+    reg_cur = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    root_id_cur = state.get("root_orchestrator_id") or state["orchestrator_id"]
+    orch_role = "release_regia" if entity_director.is_root_active_release_regia(reg_cur, root_id_cur) else "regia"
     regia_title = naming.format_chat_title(
         state["project_title"],
-        "regia",
+        orch_role,
         "custom",
         regia_topic,
         generation=regia_gen,
-        project_tag=proj_tag,
+        project_tag=state.get("project_label") or proj_tag,
         seq_label="*0",
         date_code=regia_dcode,
     )

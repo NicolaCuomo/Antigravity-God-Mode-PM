@@ -22,6 +22,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_LOCAL_CONFIG_PATH = os.path.expanduser("~/.gemini/config/god-mode-local.json")
 DEFAULT_RUNTIME_DIR = os.path.expanduser("~/.gemini/god-mode/runtime")
 STATUS_BAR_SCRIPT = SCRIPT_DIR / "update_status_bar.py"
+_ORCH_ROLES = ("regia", "orchestrator", "orch", "release_regia", "rilasci", "release")
+_DIR_ROLES = ("director", "direttore")
 
 
 def _hook_path(attr: str, default_val: str) -> str:
@@ -237,7 +239,7 @@ def _sync_own_metrics(chat_id: str, transcript_path: str | None, model_name: str
             node.pop("dormant_reason", None)
         if env_pid and node.get("project_id") != env_pid:
             node["project_id"] = env_pid
-            if node.get("role") in ("regia", "orchestrator"):
+            if str(node.get("role") or "").strip().lower() in _ORCH_ROLES:
                 t_cur = (cur.get("trees") or {}).get(node.get("root_chat_id") or chat_id)
                 if t_cur:
                     t_cur["project_id"] = env_pid
@@ -477,7 +479,7 @@ def handle_pre_invocation(payload: dict) -> dict:
     soft_c = int(tree.get("soft_compacts") or 2)
     max_c = int(tree.get("max_compacts") or 3)
 
-    if node.get("role") in ("regia", "orchestrator"):
+    if str(node.get("role") or "").strip().lower() in _ORCH_ROLES:
         alerts = reg_lib.get_active_alerts(reg, root_chat_id=root_id)
         alert_ids = {str(a.get("chat_id") or "") for a in alerts if a.get("chat_id")}
         cur_alert_sig = "|".join(
@@ -587,7 +589,7 @@ def handle_pre_invocation(payload: dict) -> dict:
                     n["last_injected_alert_sig"] = cur_alert_sig
                 return cur
             reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _save_alert_sig)
-    elif node.get("role") == "director":
+    elif str(node.get("role") or "").strip().lower() in _DIR_ROLES:
         if not is_mid_turn:
             try:
                 from gm_core.entity_director import get_director_org_context
@@ -1309,8 +1311,8 @@ def handle_pre_tool_use(payload: dict) -> dict:
     prod_paths = list(tree_meta.get("prod_paths") or env_cfg.get("prod_paths") or []) if prod_locked else []
     dev_path = str(env_cfg.get("dev_path") or "").strip()
     ws_path = str(node.get("workspace_path") or tree_meta.get("workspace_path") or payload.get("cwd") or "").strip()
-    is_regia = node.get("role") in ("regia", "orchestrator")
-    is_director = node.get("role") == "director"
+    is_regia = str(node.get("role") or "").strip().lower() in _ORCH_ROLES
+    is_director = str(node.get("role") or "").strip().lower() in _DIR_ROLES
     owned = node.get("owned_paths") or []
 
     if tname in ("read_file", "view_file"):
@@ -1704,7 +1706,7 @@ def handle_post_tool_use(payload: dict) -> dict:
     tree = (reg.get("trees") or {}).get(root_id) or {}
     locks = tree.get("locks") or {}
     holds_lock = any(isinstance(lv, dict) and lv.get("holder_chat_id") == chat_id for lv in locks.values())
-    needs_inval_check = bool(node.get("role") in ("regia", "orchestrator") and tree.get("integration_verified_at"))
+    needs_inval_check = bool(str(node.get("role") or "").strip().lower() in _ORCH_ROLES and tree.get("integration_verified_at"))
     err = str(payload.get("error") or "")
 
     # Fast-exit without importing heavy modules or taking file locks when nothing applies

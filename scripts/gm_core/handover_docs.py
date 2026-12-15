@@ -414,7 +414,7 @@ def write_master_map(state: dict, reg: dict | None = None) -> str:
         for nid, node in reg_nodes.items():
             if nid in known_cids or node.get("root_chat_id") != root_id:
                 continue
-            if node.get("role") in ("regia", "orchestrator") or node.get("superseded_by"):
+            if str(node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES or node.get("superseded_by"):
                 continue
             seq_lbl = node.get("seq_label") or "-"
             slug_lbl = node.get("slug") or nid[:8]

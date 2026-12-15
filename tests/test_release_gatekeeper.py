@@ -290,7 +290,8 @@ class ReleaseGatekeeperTestSuite(unittest.TestCase):
         self.assertEqual(len(rr_recs), 1)
         self.assertEqual(rr_recs[0]["root_chat_id"], "orch-roll-r1")
         self.assertEqual(rr_recs[0]["active_regia_id"], r2_id)
-        self.assertIn("R2", rr_recs[0]["regia_title"])
+        self.assertIn("(P2)", rr_recs[0]["regia_title"])
+        self.assertTrue(rr_recs[0]["regia_title"].startswith("RELEASE | "))
 
         snap_after = json.loads(Path(reg_lib.PROTECTED_REPOS_PATH).read_text(encoding="utf-8"))
         snap_rec = next(iter(snap_after["release_regias"].values()))

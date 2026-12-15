@@ -125,7 +125,7 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
             "To wake it up now, open the link and reply 'continue', or run 'rollover --workstream <slug> --align-project' "
             "if it belongs to the same project as the Orchestrator."
         )
-    is_dormant_regia = bool(to_node.get("role") in ("regia", "orchestrator") and msg["is_dormant"])
+    is_dormant_regia = bool(str(to_node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES and msg["is_dormant"])
     should_notify = bool(getattr(args, "notify", False) or is_dormant_regia)
     if should_notify and not getattr(args, "no_notify", False):
         title_pfx = "Dormant Orchestrator" if is_dormant_regia else "Wakeup needed"
@@ -463,7 +463,7 @@ def cmd_active_links(args: argparse.Namespace) -> int:
         _, map_synced = ops._sync_live_titles_and_map(title_updates, archived_in_ide, state_dirs_hint)
 
     peer_ctx = None
-    is_regia_caller = (not caller_node) or caller_node.get("role") in ("regia", "orchestrator")
+    is_regia_caller = (not caller_node) or str(caller_node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES
     if tree and tree.get("entity_id") and is_regia_caller:
         from gm_core.entity_director import get_entity_peer_context
         peer_ctx = get_entity_peer_context(reg, tree["root_chat_id"])

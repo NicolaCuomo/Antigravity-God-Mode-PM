@@ -111,13 +111,21 @@ class GodModeV20TestSuite(unittest.TestCase):
         ])
         self.assertEqual(rc, 0)
         self.assertEqual(d_ent["entity_id"], "ent-acme-corp")
-        self.assertEqual(d_ent["director_title"], "**D AcmeCorp — Director Acme Corp")
+        self.assertEqual(d_ent["director_title"], "DIRECTOR | Acme Corp — General Command")
 
         parsed_dir = reg_lib.parse_chat_title(d_ent["director_title"])
         self.assertTrue(parsed_dir["is_god_mode"])
+        self.assertEqual(parsed_dir["format_version"], "v2.1")
         self.assertEqual(parsed_dir["role"], "director")
         self.assertEqual(parsed_dir["seq_label"], "**D")
-        self.assertEqual(parsed_dir["project_tag"], "AcmeCorp")
+        self.assertEqual(parsed_dir["project_tag"], "Acme Corp")
+
+        parsed_v20 = reg_lib.parse_chat_title("**D AcmeCorp — Director Acme Corp")
+        self.assertTrue(parsed_v20["is_god_mode"])
+        self.assertEqual(parsed_v20["format_version"], "v2.0")
+        self.assertEqual(parsed_v20["role"], "director")
+        self.assertEqual(parsed_v20["seq_label"], "**D")
+        self.assertEqual(parsed_v20["project_tag"], "AcmeCorp")
 
         # Attach second enterprise Orchestrator root
         rc_att, att_out = self._run_gm_json([
@@ -979,7 +987,7 @@ class GodModeV20TestSuite(unittest.TestCase):
         self.assertIn("mem 86%", sys_msg)
         self.assertIn("Backend API", sys_msg)
         self.assertIn("PAUSED", sys_msg)
-        self.assertIn("- 🟢 [*0", sys_msg)
+        self.assertIn("- 🟢 [ORCH | ", sys_msg)
         self.assertIn("conversation://orch-j-a)", sys_msg)
         self.assertIn("  - --- [", sys_msg)
         self.assertIn("conversation://child-j-ui)", sys_msg)

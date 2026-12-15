@@ -369,6 +369,20 @@ def _is_release_regia_active(reg: dict, rec: dict) -> bool:
     return True
 
 
+def is_root_active_release_regia(reg: dict | None, root_chat_id: str | None) -> bool:
+    """Returns True when root_chat_id currently owns an active designated Release Regia."""
+    if not isinstance(reg, dict) or not root_chat_id:
+        return False
+    rid = str(root_chat_id).strip()
+    if not rid:
+        return False
+    for rec in (reg.get("release_regias") or {}).values():
+        if isinstance(rec, dict) and str(rec.get("root_chat_id") or "").strip() == rid:
+            if _is_release_regia_active(reg, rec):
+                return True
+    return False
+
+
 def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
     """Synchronizes reg['release_regias'] active_regia_id/title from trees and returns active snapshot dict."""
     storage.normalize_registry_schema(reg)
@@ -904,11 +918,12 @@ def get_entity_peer_context(reg: dict, root_chat_id: str) -> dict[str, Any] | No
         s_status = str(s_node.get("status") or "ACTIVE")
         if s_status in ("DONE", "ARCHIVED"):
             continue
+        s_role = "release_regia" if is_root_active_release_regia(reg, s_root) else "regia"
         s_title = str(
             s_node.get("title")
             or naming.format_chat_title(
                 s_tree.get("project_title") or "Project",
-                "regia",
+                s_role,
                 "custom",
                 s_tree.get("project_title") or "Project",
                 project_tag=s_tree.get("project_tag"),
@@ -1005,7 +1020,7 @@ def _collect_open_children_for_regia(
         eff_depth = int(raw_depth) if raw_depth is not None else fallback_depth
         st = str(n.get("status") or "ACTIVE")
         role = str(n.get("role") or "")
-        if cid != active_cid and st not in ("DONE", "ARCHIVED") and role not in ("regia", "orchestrator", "director"):
+        if cid != active_cid and st not in ("DONE", "ARCHIVED") and role.lower() not in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES):
             hold_d = n.get("director_hold") if isinstance(n.get("director_hold"), dict) else {}
             c_title = str(n.get("title") or cid[:8]).strip()
             al = alerts_by_cid.get(cid)
@@ -1208,7 +1223,8 @@ def cmd_director_init(args: argparse.Namespace) -> int:
         raise ValueError(f"Invalid --tier '{tier}'. Choose from {VALID_ISOLATION_TIERS}.")
 
     entity_id = normalize_entity_id(getattr(args, "entity_id", None), entity_name)
-    entity_tag = naming.make_project_tag(getattr(args, "entity_tag", None) or entity_name, 12)
+    raw_entity_tag = str(getattr(args, "entity_tag", None) or "").strip()
+    entity_tag = naming.make_project_tag(raw_entity_tag or entity_name, 12)
     goal = str(getattr(args, "goal", "") or "").strip()
     dir_cid = str(getattr(args, "director_chat_id", "") or "").strip()
     raw_roots = [str(r).strip() for r in (getattr(args, "attach_roots", None) or []) if str(r).strip()]
@@ -1261,7 +1277,7 @@ def cmd_director_init(args: argparse.Namespace) -> int:
                 "operations",
                 entity_name,
                 generation=d_gen,
-                project_tag=entity_tag,
+                project_tag=raw_entity_tag or entity_tag,
                 seq_label="**D",
                 date_code=d_code,
             )
@@ -1915,8 +1931,8 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
 
         node = nodes.get(chat_id)
         if isinstance(node, dict):
-            role = str(node.get("role") or "").strip()
-            if role not in ("regia", "orchestrator"):
+            role = str(node.get("role") or "").strip().lower()
+            if role not in naming.ORCHESTRATOR_ROLES:
                 raise ValueError(
                     f"Chat '{chat_id}' has role '{role or 'unknown'}': only a *0 Orchestrator (regia) "
                     "can be designated as Release Regia, never a child or **D Director."
@@ -1926,7 +1942,8 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
             root_id = chat_id
             active_cand = str(trees[root_id].get("active_regia_id") or root_id).strip()
             node = nodes.get(active_cand) or nodes.get(root_id) or {}
-            if isinstance(node, dict) and node.get("role") not in ("regia", "orchestrator", None, ""):
+            n_role = str(node.get("role") or "").strip().lower() if isinstance(node, dict) else ""
+            if isinstance(node, dict) and n_role not in (*naming.ORCHESTRATOR_ROLES, ""):
                 raise ValueError(
                     f"Chat '{chat_id}' has role '{node.get('role')}': only a *0 Orchestrator can be Release Regia."
                 )
@@ -1997,11 +2014,50 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
 
         for k in same_root_keys:
             release_regias.pop(k, None)
+        reverted_state_titles: list[tuple[str, str]] = []
         if force:
-            for ex_key, _, _ in conflicts:
+            for ex_key, ex_rec, _ in conflicts:
                 release_regias.pop(ex_key, None)
+                ex_root = str(ex_rec.get("root_chat_id") or "").strip()
+                ex_tree = trees.get(ex_root) if isinstance(trees.get(ex_root), dict) else {}
+                ex_aid = str(ex_tree.get("active_regia_id") or ex_rec.get("active_regia_id") or "").strip()
+                if ex_aid and ex_aid != active_id and isinstance(nodes.get(ex_aid), dict):
+                    ex_node = nodes[ex_aid]
+                    if ex_node.get("title_source") != "antigravity_live":
+                        ex_proj = ex_tree.get("project_title") or ex_node.get("project_name") or "Project"
+                        ex_raw_t = ex_node.get("title") or ex_proj
+                        if naming.parse_chat_title(ex_raw_t).get("topic", "").lower() == "deploy":
+                            ex_raw_t = ex_proj
+                        rev_t = naming.format_chat_title(
+                            ex_proj,
+                            "regia",
+                            "custom",
+                            ex_raw_t,
+                            generation=int(ex_node.get("generation") or 1),
+                            project_tag=ex_tree.get("project_tag"),
+                            seq_label="*0",
+                        )
+                        ex_node["title"] = rev_t
+                        if ex_tree.get("state_dir"):
+                            reverted_state_titles.append((str(ex_tree["state_dir"]), rev_t))
 
         ts = storage.now_iso()
+        if active_id in nodes and isinstance(nodes[active_id], dict) and nodes[active_id].get("title_source") != "antigravity_live":
+            proj_label = tree.get("project_title") or nodes[active_id].get("project_name") or "Project"
+            regia_title = naming.format_chat_title(
+                proj_label,
+                "release_regia",
+                "devops_infra",
+                nodes[active_id].get("title") or proj_label,
+                generation=int(nodes[active_id].get("generation") or 1),
+                project_tag=tree.get("project_tag"),
+                seq_label="*0",
+            )
+            nodes[active_id]["title"] = regia_title
+            nodes[active_id]["updated_at"] = ts
+            if tree.get("state_dir"):
+                reverted_state_titles.append((str(tree["state_dir"]), regia_title))
+        holder["state_title_syncs"] = reverted_state_titles
         comp_keys = (
             [[repo_key, ct] for ct in cloud_targets]
             if (repo_key and cloud_targets)
@@ -2030,6 +2086,17 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
 
     updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
     write_protected_repos_snapshot(updated)
+    for sdir, new_rtitle in holder.get("state_title_syncs") or []:
+        st_file = os.path.join(sdir, "GOD_MODE_STATE.json")
+        if os.path.isfile(st_file):
+            try:
+                _, st_cur = storage.load_state(sdir)
+                if st_cur.get("regia_formatted_title") != new_rtitle:
+                    st_cur["regia_formatted_title"] = new_rtitle
+                    st_cur["updated_at"] = storage.now_iso()
+                    storage.save_json_atomic(st_file, st_cur)
+            except Exception:
+                pass
     out = {
         "status": "RELEASE_REGIA_SET",
         "platform_key": holder["record"]["platform_key"],

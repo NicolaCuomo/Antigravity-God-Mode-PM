@@ -223,7 +223,9 @@ def count_active_children(reg: dict, root_chat_id: str) -> int:
     for node in (reg.get("nodes") or {}).values():
         if node.get("root_chat_id") != root_chat_id:
             continue
-        if node.get("role") in ("regia", "orchestrator", "director"):
+        if str(node.get("role") or "").strip().lower() in (
+            "regia", "orchestrator", "orch", "release_regia", "rilasci", "release", "director", "direttore"
+        ):
             continue
         if node.get("status") in cfg.ACTIVE_NODE_STATUSES:
             count += 1

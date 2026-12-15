@@ -317,10 +317,21 @@ def cmd_rollover(args: argparse.Namespace) -> int:
         inherited_model = naming.resolve_rollover_model(old_id, state.get("regia_model"))
         proj_tag = state.get("project_tag") or naming.make_project_tag(state["project_title"], 16)
         roll_dcode = naming.compact_date_code()
-        regia_topic = state.get("regia_topic") or state["project_title"]
+        regia_topic = (
+            state.get("regia_topic")
+            or state.get("regia_formatted_title")
+            or old_orch_node.get("title")
+            or state["project_title"]
+        )
+        from gm_core import entity_director
+        is_rel_regia = (
+            entity_director.is_root_active_release_regia(reg_before, root_id_state)
+            or str(old_orch_node.get("role") or "").strip().lower() in naming.RELEASE_ROLES
+        )
+        orch_title_role = "release_regia" if is_rel_regia else "regia"
         new_title = naming.format_chat_title(
             state["project_title"],
-            "regia",
+            orch_title_role,
             "custom",
             regia_topic,
             generation=next_gen,
@@ -396,7 +407,7 @@ def cmd_rollover(args: argparse.Namespace) -> int:
                 n for n in reg_nodes_before.values()
                 if n.get("root_chat_id") == root_id_state
                 and n.get("slug") == args.workstream
-                and n.get("role") not in ("regia", "orchestrator")
+                and str(n.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES
                 and not n.get("superseded_by")
             ),
             None,
@@ -532,7 +543,7 @@ def cmd_done(args: argparse.Namespace) -> int:
     node_pre = nodes_pre.get(cid) or {}
     root_pre = node_pre.get("root_chat_id") or cid
     tree_pre = (reg_pre.get("trees") or {}).get(root_pre) or {}
-    is_regia_role = node_pre.get("role") in ("regia", "orchestrator")
+    is_regia_role = str(node_pre.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES
     is_superseded_orch = bool(
         is_regia_role
         and (
@@ -555,7 +566,7 @@ def cmd_done(args: argparse.Namespace) -> int:
         waiting_children = [
             n for n in nodes_pre.values()
             if n.get("root_chat_id") == root_pre
-            and n.get("role") not in ("regia", "orchestrator")
+            and str(n.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES
             and not n.get("superseded_by")
             and n.get("status") == "WAITING_HUMAN"
         ]
@@ -594,7 +605,7 @@ def cmd_done(args: argparse.Namespace) -> int:
         node = nodes.get(cid)
         if not node:
             return reg
-        node["status"] = "ARCHIVED" if (args.archive and node.get("role") not in ("regia", "orchestrator")) else "DONE"
+        node["status"] = "ARCHIVED" if (args.archive and str(node.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES) else "DONE"
         if node.get("needs_human"):
             node["needs_human"]["ack"] = True
             node["needs_human"]["acked_at"] = storage.now_iso()
@@ -626,13 +637,13 @@ def cmd_done(args: argparse.Namespace) -> int:
 
     storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
 
-    if info.get("role") in ("regia", "orchestrator") and info.get("root_chat_id"):
+    if str(info.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES and info.get("root_chat_id"):
         close_res = tree_registry.close_tree_in_registry(info["root_chat_id"], archive_now=False, force=force)
         info["tree_closed"] = close_res.get("closed", False)
         if close_res.get("preserved_waiting_human"):
             info["preserved_waiting_human"] = close_res["preserved_waiting_human"]
 
-    if args.archive and info.get("role") not in ("regia", "orchestrator"):
+    if args.archive and str(info.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES:
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": cid,
@@ -660,7 +671,7 @@ def cmd_done(args: argparse.Namespace) -> int:
             priority="normal",
         )
 
-    elif info.get("regia_dormant") and info.get("regia_id") and info.get("role") not in ("regia", "orchestrator"):
+    elif info.get("regia_dormant") and info.get("regia_id") and str(info.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES:
         ok, _ = adapters.send_notification(
             cfg.BRAND_TITLE,
             f"Completed (Orchestrator dormant): {info.get('title', cid[:8])}",
@@ -703,7 +714,7 @@ def cmd_verify_integration(args: argparse.Namespace) -> int:
 
     pending_coding = []
     for n in (reg.get("nodes") or {}).values():
-        if n.get("root_chat_id") != root_id or n.get("role") in ("regia", "orchestrator"):
+        if n.get("root_chat_id") != root_id or str(n.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES:
             continue
         if n.get("domain") in cfg.HEAVY_CODING_DOMAINS and n.get("status") not in ("DONE", "ARCHIVED"):
             pending_coding.append({"chat_id": n["chat_id"], "title": n.get("title"), "status": n.get("status")})

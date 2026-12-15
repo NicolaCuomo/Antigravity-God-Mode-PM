@@ -655,39 +655,39 @@ class GodModeE2ETests(unittest.TestCase):
         self.assertEqual(s_old.workstream, "backend")
 
     def test_07_v1_1_naming_tags_relative_owned_paths_and_no_broken_button(self):
-        # 1. Verify v1.4 compact sidebar title format (EN), annotations.tags searchability, and legacy [GM | ...] recognition
+        # 1. Verify v2.1 unified sidebar title format (EN), annotations.tags searchability, and legacy recognition
         t_orch = reg_lib.format_chat_title(
             "Demo App", "regia", "custom", "Main Plan",
             project_tag="DemoApp", seq_label="*0", date_code="261130",
         )
-        self.assertEqual(t_orch, "*0 DemoApp — Orch Main Plan")
+        self.assertEqual(t_orch, "ORCH | Demo App — Main Plan")
 
         t_child = reg_lib.format_chat_title(
             "Demo App", "figlio", "frontend", "Settings UI",
             project_tag="DemoApp", seq_label="*1", date_code="261130",
         )
-        self.assertEqual(t_child, "*1 DemoApp · Frontend — Settings UI")
+        self.assertEqual(t_child, "Dept 1 | Demo App — Settings UI")
 
         t_cross = reg_lib.format_chat_title(
             "Demo App", "figlio", "design_media", "Promo Video",
             cross_project_name="Brand Hub",
             project_tag="DemoApp", seq_label="*2", date_code="261130",
         )
-        self.assertEqual(t_cross, "*2 DemoApp · Design>BrandHub — Promo Video")
+        self.assertEqual(t_cross, "Dept 2 | Demo App>Brand Hub — Promo Video")
 
         t_roll = reg_lib.format_chat_title(
             "Demo App", "figlio", "marketing", "Launch Plan",
             generation=2, project_tag="DemoApp", seq_label="*3", date_code="261201",
         )
-        self.assertEqual(t_roll, "*3 DemoApp R2 · Marketing — Launch Plan")
+        self.assertEqual(t_roll, "Dept 3 | Demo App — Launch Plan (P2)")
 
         t_sub = reg_lib.format_chat_title(
             "Demo App", "nipote", "qa_testing", "Smoke Suite",
             project_tag="DemoApp", seq_label="*2.1", date_code="261201",
         )
-        self.assertEqual(t_sub, "*2.1 DemoApp · QA/Test — Smoke Suite")
+        self.assertEqual(t_sub, "Dept 2.1 | Demo App — Smoke Suite")
 
-        # Legacy [GM | ...] titles are still recognized and cleanly re-formatted without double prefixes
+        # Legacy [GM | ...] and v1.4 titles are still recognized and cleanly re-formatted to v2.1 without double prefixes
         parsed_leg = reg_lib.parse_chat_title("[GM | DemoApp | CHILD *3 R2 | Marketing | 261201] Launch Plan")
         self.assertTrue(parsed_leg["is_god_mode"])
         self.assertEqual(parsed_leg["format_version"], "legacy_v1_1")
@@ -697,7 +697,7 @@ class GodModeE2ETests(unittest.TestCase):
         self.assertEqual(parsed_leg["topic"], "Launch Plan")
         self.assertEqual(
             reg_lib.format_chat_title("Demo App", "regia", "custom", "*0 DemoApp — Orch Main Plan", generation=2),
-            "*0 DemoApp R2 — Orch Main Plan",
+            "ORCH | Demo App — Main Plan (P2)",
         )
 
         tags = reg_lib.format_chat_tags(
