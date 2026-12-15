@@ -1399,6 +1399,79 @@ class ReleaseGatekeeperTestSuite(unittest.TestCase):
         })
         self.assertEqual(res_ok_prod["decision"], "allow", res_ok_prod)
 
+    def test_14_release_regia_cd_out_of_prod_paths_deploy_allowed(self) -> None:
+        acme_prod = self.base / "acme_prod"
+        acme_release = self.base / "acme_prod-release"
+        acme_dev = self.base / "acme_prod-dev"
+        acme_stg = self.base / "acme_prod-staging"
+        self._init_git_repo(acme_prod)
+        subprocess.run(
+            ["git", "-C", str(acme_prod), "worktree", "add", "-b", "release/acme", str(acme_release)],
+            check=True,
+            capture_output=True,
+        )
+        for d in (acme_dev, acme_stg):
+            d.mkdir(parents=True, exist_ok=True)
+        for r in (acme_prod, acme_release):
+            (r / ".firebaserc").write_text(json.dumps({"projects": {"default": "acme-cloud-prod"}}), encoding="utf-8")
+
+        st_acme = self._init_tree("acme-rel", "Acme Release Regia", "orch-acme-rel", acme_prod, "proj-acme-rel")
+        self._run_gm_json([
+            "env-init",
+            "--state-dir", str(st_acme),
+            "--mode", "3-tier",
+            "--dev-path", str(acme_dev),
+            "--staging-path", str(acme_stg),
+            "--prod-paths", str(acme_prod),
+            "--apply",
+        ])
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Acme Entity",
+            "--entity-id", "ent-acme",
+            "--director-chat-id", "dir-acme-1",
+            "--attach-roots", "orch-acme-rel",
+            "--json",
+        ])
+        self._run_gm_json([
+            "director-gate", "--entity-id", "ent-acme", "--gate", "deploy", "--state", "unlocked", "--json",
+        ])
+        self._run_gm_json([
+            "release-regia-set", "--chat-id", "orch-acme-rel", "--cloud-target", "acme-svc", "--json",
+        ])
+        self._run_gm_json(["verify-integration", "--root-id", "orch-acme-rel"])
+
+        # Direct deploy from prod_paths MUST still be DENIED
+        res_direct_prod = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-acme-rel",
+            "cwd": str(acme_prod),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "firebase deploy --only hosting"}},
+        })
+        self.assertEqual(res_direct_prod["decision"], "deny", res_direct_prod)
+
+        # Release Regia starting with cwd in prod_paths but cd-ing into clean release worktree MUST be ALLOWED
+        for clean_cmd in (
+            f"cd {acme_release} && firebase deploy --only hosting",
+            f"cd {acme_release} && gcloud run deploy acme-svc --source .",
+        ):
+            res_clean_rel = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-acme-rel",
+                "cwd": str(acme_prod),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": clean_cmd}},
+            })
+            self.assertEqual(res_clean_rel["decision"], "allow", f"False-positive prod_paths deny for {clean_cmd}: {res_clean_rel}")
+
+        # Mixed chain where one deploy still executes inside prod_paths MUST remain DENIED
+        res_mixed_prod = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-acme-rel",
+            "cwd": str(acme_prod),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": f"cd {acme_release} && firebase deploy --only hosting && cd {acme_prod} && gcloud run deploy acme-svc --source ."},
+            },
+        })
+        self.assertEqual(res_mixed_prod["decision"], "deny", res_mixed_prod)
+
 
 if __name__ == "__main__":
     unittest.main()

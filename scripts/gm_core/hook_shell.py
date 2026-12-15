@@ -2647,7 +2647,12 @@ def _check_prod_paths_command(
 
     deploy_hits = detect_all_deploy_commands(cmd, cwd=start_cwd, prod_paths=prod_paths)
     if DEPLOY_CMD_RX.search(QUOTED_STRINGS_RX.sub(" ", cmd)) or any(d.get("is_cloud_deploy") for d in deploy_hits):
-        for cand_d in [*(str(d.get("effective_dir") or "") for d in deploy_hits), *all_seg_cwds]:
+        deploy_dirs = (
+            [str(d.get("effective_dir") or "") for d in deploy_hits]
+            if deploy_hits
+            else ([eff_cwd] if eff_cwd else [])
+        )
+        for cand_d in deploy_dirs:
             if cand_d:
                 pm = reg_lib.is_path_under_prod(cand_d, prod_paths, workspace_root=cmd_cwd)
                 if pm:
