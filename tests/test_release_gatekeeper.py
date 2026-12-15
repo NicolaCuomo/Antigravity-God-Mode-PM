@@ -1056,6 +1056,348 @@ class ReleaseGatekeeperTestSuite(unittest.TestCase):
         self.assertIn("deploy_order=migrations->functions->hosting", sys_msg)
         self.assertIn("ports_manifest=port=8080,reload=false,stale_after_commit=true", sys_msg)
 
+    def test_12_posix_subshells_brace_groups_quoted_redirects_env_subshell_and_git_global_flags(self) -> None:
+        repo_a = self.base / "repo_f1_a"
+        repo_b = self.base / "repo_f1_b"
+        self._init_git_repo(repo_a)
+        self._init_git_repo(repo_b)
+        (repo_a / ".firebaserc").write_text(json.dumps({"projects": {"default": "f1-proj-a"}}), encoding="utf-8")
+        (repo_b / ".firebaserc").write_text(json.dumps({"projects": {"default": "f1-proj-b"}}), encoding="utf-8")
+        (repo_b / "src").mkdir(parents=True, exist_ok=True)
+        (repo_b / "src" / "main.py").write_text("x = 1\n", encoding="utf-8")
+        (repo_b / ".env").write_text("DEMO_KEY=placeholder\n", encoding="utf-8")
+
+        self._init_tree("f1b", "Finding1 B", "orch-f1-b", repo_b, "proj-f1b")
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "Finding1 Corp",
+            "--entity-id", "ent-f1",
+            "--director-chat-id", "dir-f1-1",
+            "--attach-roots", "orch-f1-b",
+            "--json",
+        ])
+        self._run_gm_json([
+            "director-gate", "--entity-id", "ent-f1", "--gate", "deploy", "--state", "unlocked", "--json",
+        ])
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        reg["nodes"]["child-f1-1"] = {
+            "chat_id": "child-f1-1",
+            "root_chat_id": "orch-f1-b",
+            "role": "cantiere",
+            "domain": "backend",
+            "status": "ACTIVE",
+            "workspace_path": str(repo_b),
+            "owned_paths": ["tests"],
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-f1-b", "--json"])
+
+        # 1. POSIX (...) subshells and { ...; } brace groups ALWAYS intercepted
+        grouped_deploys_and_mutations = [
+            "(firebase deploy)",
+            f"(cd {repo_b} && firebase deploy)",
+            "{ firebase deploy; }",
+            "(git push -f origin main)",
+            "{ git push origin main; }",
+            '(python3 -c "import os; os.system(\'firebase deploy\')")',
+        ]
+        for actor in ("unreg-f1", "child-f1-1", "dir-f1-1"):
+            for cmd in grouped_deploys_and_mutations:
+                res = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_b),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                })
+                self.assertEqual(res["decision"], "deny", f"Expected deny for {actor} on '{cmd}' -> {res}")
+
+        for blanket_grp in ("{ git add .; }", "(git add -A)", "{ git commit -am \"wip\"; }"):
+            self.assertEqual(
+                god_mode_hook.handle_pre_tool_use({
+                    "conversationId": "child-f1-1",
+                    "cwd": str(repo_b),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": blanket_grp}},
+                })["decision"],
+                "deny",
+                blanket_grp,
+            )
+            self.assertEqual(
+                god_mode_hook.handle_pre_tool_use({
+                    "conversationId": "unreg-f1",
+                    "cwd": str(repo_b),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": blanket_grp}},
+                })["decision"],
+                "force_ask",
+                blanket_grp,
+            )
+
+        # (python3 -c "...") in child chat -> force_ask, in Director -> deny
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": "child-f1-1",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": '(python3 -c "print(123)")'}},
+            })["decision"],
+            "force_ask",
+        )
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": "dir-f1-1",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": '(python3 -c "print(123)")'}},
+            })["decision"],
+            "deny",
+        )
+
+        # 2. Subshell cd scope isolation: `(cd repo_b) && firebase deploy` from repo_a MUST still resolve to repo_a!
+        self.assertEqual(
+            god_mode_hook._resolve_effective_cwd(f"(cd {repo_b}) && pwd", str(repo_a)),
+            str(repo_a),
+        )
+        hits_isolated = god_mode_hook.detect_all_deploy_commands(
+            f"(cd {repo_b}) && firebase deploy",
+            cwd=str(repo_a),
+        )
+        self.assertEqual(len(hits_isolated), 1)
+        self.assertEqual(os.path.realpath(hits_isolated[0]["effective_dir"]), os.path.realpath(str(repo_a)))
+
+        # 3. Subshell .env read & quote-aware child subshell detection
+        secret_bypasses = [
+            '"$(cat .env)"',
+            'echo "$(cat .env)"',
+            'echo "\'" "$(cat .env)" "\'"',
+            'echo "\'" "`cat .env`" "\'"',
+            "cat <(cat .env)",
+            "cat < .env",
+        ]
+        for s_cmd in secret_bypasses:
+            res_sec = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "child-f1-1",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": s_cmd}},
+            })
+            self.assertEqual(res_sec["decision"], "deny", f"Secret read NOT denied on: {s_cmd} -> {res_sec}")
+            self.assertIn("secret guard", res_sec["reason"].lower())
+
+        # Quote-aware _is_verified_safe_child_shell must NOT swallow "$(whoami)" between "'" and "'"
+        res_q_trick = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-f1-1",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'echo "\'" "$(whoami)" "\'"'}},
+        })
+        self.assertEqual(res_q_trick["decision"], "force_ask", res_q_trick)
+
+        # 4. Global Git flags (`git -c key=val`, `git --no-pager`, `--git-dir`, `--work-tree`)
+        git_flag_cmds = [
+            'git -c commit.gpgsign=false commit -m "x"',
+            "git --no-pager push origin feat/x",
+            f'git -C "{repo_b}" -c user.name="Bot" --no-pager commit -m "x"',
+            "(git --no-pager -c push.default=simple push)",
+        ]
+        for g_cmd in git_flag_cmds:
+            for actor in ("child-f1-1", "dir-f1-1", "orch-f1-b"):
+                # Note: orch-f1-b currently has child-f1-1 ACTIVE, so Regia integration gate must also deny!
+                res_g = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_b),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": g_cmd}},
+                })
+                self.assertEqual(res_g["decision"], "deny", f"Git global flag bypassed gate for {actor}: {g_cmd} -> {res_g}")
+
+        # 5. Quoted '>' / '>>' MUST NEVER produce false-positive write targets or reset integration_verified_at!
+        quoted_gt_cmds = [
+            'git commit -m "perf: hit rate > 95%"',
+            'pytest -k "x > 0"',
+            'grep "a > src/main.py" README.md',
+            "grep 'a >> src/main.py' README.md",
+        ]
+        for q_cmd in quoted_gt_cmds:
+            self.assertEqual(
+                god_mode_hook._extract_extended_prod_targets(q_cmd, str(repo_b), ws_path=str(repo_b)),
+                [],
+                f"False-positive write target extracted from quoted '>': {q_cmd}",
+            )
+
+        for ro_q_cmd in ('pytest -k "x > 0"', 'grep "a > src/main.py" README.md'):
+            for actor in ("child-f1-1", "dir-f1-1"):
+                res_ro = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_b),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": ro_q_cmd}},
+                })
+                self.assertEqual(res_ro["decision"], "allow", f"False-positive write block for {actor} on {ro_q_cmd}: {res_ro}")
+
+        # Verify PostToolUse NEVER clears integration_verified_at on quoted '>' (while real '>' DOES clear it)
+        self._run_gm_json(["done", "--chat-id", "child-f1-1", "--no-archive"])
+        self._run_gm_json(["verify-integration", "--root-id", "orch-f1-b"])
+        for q_cmd in quoted_gt_cmds:
+            god_mode_hook.handle_post_tool_use({
+                "conversationId": "orch-f1-b",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": q_cmd}},
+            })
+        reg_after_q = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertIsNotNone(reg_after_q["trees"]["orch-f1-b"]["integration_verified_at"])
+
+        # Real unquoted redirect inside repo MUST clear integration_verified_at
+        god_mode_hook.handle_post_tool_use({
+            "conversationId": "orch-f1-b",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'echo "mutated" > src/main.py'}},
+        })
+        reg_after_real_redir = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertIsNone(reg_after_real_redir["trees"]["orch-f1-b"]["integration_verified_at"])
+
+    def test_13_multi_deploy_chains_temporal_subshell_cwd_and_prod_promote_gates(self) -> None:
+        repo_a = self.base / "repo_f2_a"
+        repo_b = self.base / "repo_f2_b"
+        repo_unreg = self.base / "repo_f2_unreg"
+        repo_stg = self.base / "repo_f2_staging"
+        repo_prod = self.base / "repo_f2_prod"
+        for r in (repo_a, repo_b, repo_unreg, repo_stg, repo_prod):
+            self._init_git_repo(r)
+
+        (repo_a / ".firebaserc").write_text(json.dumps({"projects": {"default": "f2-cloud-a"}}), encoding="utf-8")
+        (repo_b / ".firebaserc").write_text(json.dumps({"projects": {"default": "f2-cloud-b"}}), encoding="utf-8")
+        (repo_stg / ".firebaserc").write_text(json.dumps({"projects": {"default": "f2-cloud-b"}}), encoding="utf-8")
+        (repo_prod / ".firebaserc").write_text(json.dumps({"projects": {"default": "f2-cloud-b"}}), encoding="utf-8")
+
+        self._init_tree("f2a", "F2 Platform A", "orch-f2-a", repo_a, "proj-f2a")
+        st_b = self._init_tree("f2b", "F2 Platform B", "orch-f2-b", repo_b, "proj-f2b")
+        self._run_gm_json([
+            "env-init",
+            "--state-dir", str(st_b),
+            "--mode", "3-tier",
+            "--dev-path", str(repo_b),
+            "--staging-path", str(repo_stg),
+            "--prod-paths", str(repo_prod),
+            "--apply",
+        ])
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-f2-a", "--json"])
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-f2-b", "--json"])
+
+        # 1. Multi-deploy chain smuggling & temporal $() cwd order
+        multi_chain_a = f"cd {repo_b} && firebase hosting:channel:deploy preview && cd {repo_a} && firebase deploy"
+        all_hits = god_mode_hook.detect_all_deploy_commands(multi_chain_a, cwd=str(self.base))
+        self.assertEqual(len(all_hits), 2)
+        self.assertEqual(os.path.realpath(all_hits[0]["effective_dir"]), os.path.realpath(str(repo_b)))
+        self.assertEqual(os.path.realpath(all_hits[1]["effective_dir"]), os.path.realpath(str(repo_a)))
+
+        temporal_sub_cmd = f'echo "$(firebase deploy)" && cd {repo_b}'
+        sub_hits = god_mode_hook.detect_all_deploy_commands(temporal_sub_cmd, cwd=str(repo_a))
+        self.assertEqual(len(sub_hits), 1)
+        self.assertEqual(os.path.realpath(sub_hits[0]["effective_dir"]), os.path.realpath(str(repo_a)))
+
+        smuggled_chains = [
+            multi_chain_a,
+            f"cd {repo_b} && firebase hosting:channel:deploy preview && cd {repo_unreg} && firebase deploy",
+            f"cd {repo_b} && firebase deploy --project f2-cloud-b && firebase deploy --project foreign-f2-proj",
+            temporal_sub_cmd,
+            f'cd {repo_b} && echo "$(cd {repo_a} && firebase deploy)"',
+            f"(cd {repo_b} && firebase hosting:channel:deploy preview) && firebase deploy",
+        ]
+        for actor in ("orch-f2-b", "unreg-f2-99"):
+            for bad_chain in smuggled_chains:
+                res_chain = god_mode_hook.handle_pre_tool_use({
+                    "conversationId": actor,
+                    "cwd": str(repo_a),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": bad_chain}},
+                })
+                self.assertEqual(res_chain["decision"], "deny", f"Smuggled chain NOT denied for {actor}: {bad_chain} -> {res_chain}")
+
+        # Legitimate multi-step deploy where ALL invocations target orch-f2-b's authorized repo_b IS allowed
+        legit_chain_b = f"cd {repo_b} && firebase hosting:channel:deploy preview && firebase deploy --only hosting"
+        res_legit_b = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-f2-b",
+            "cwd": str(repo_a),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": legit_chain_b}},
+        })
+        self.assertEqual(res_legit_b["decision"], "allow", res_legit_b)
+
+        # 2. `god_mode.py promote --apply` to Production MUST respect Entity `deploy` gate AND `_check_regia_commit_gate`
+        self._run_gm_json([
+            "director-init",
+            "--entity-name", "F2 Entity",
+            "--entity-id", "ent-f2",
+            "--director-chat-id", "dir-f2-1",
+            "--attach-roots", "orch-f2-b",
+            "--json",
+        ])
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, reg_lib.empty_registry())
+        reg["nodes"]["child-f2-be"] = {
+            "chat_id": "child-f2-be",
+            "root_chat_id": "orch-f2-b",
+            "role": "cantiere",
+            "domain": "backend",
+            "status": "ACTIVE",
+            "workspace_path": str(repo_b),
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        promote_stg_cmd = (
+            f"python3 {SCRIPTS_DIR / 'god_mode.py'} promote "
+            f"--source {repo_b} --target {repo_stg} --version v2.1.0 --apply"
+        )
+        promote_prod_cmd = (
+            f"python3 {SCRIPTS_DIR / 'god_mode.py'} promote "
+            f"--source {repo_stg} --target {repo_prod} --version v2.1.0 --apply"
+        )
+
+        # Entity deploy gate is LOCKED: promote to local staging is ALLOWED, promote to prod is DENIED!
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-f2-b",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": promote_stg_cmd}},
+            })["decision"],
+            "allow",
+        )
+        res_lock_prod = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-f2-b",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_prod_cmd}},
+        })
+        self.assertEqual(res_lock_prod["decision"], "deny")
+        self.assertIn("LOCKED", res_lock_prod["reason"])
+
+        # Unlock Entity deploy gate -> child-f2-be is still ACTIVE -> integration gate DENIES prod promote (staging still ALLOWED)
+        self._run_gm_json([
+            "director-gate", "--entity-id", "ent-f2", "--gate", "deploy", "--state", "unlocked", "--json",
+        ])
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-f2-b",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": promote_stg_cmd}},
+            })["decision"],
+            "allow",
+        )
+        res_open_child = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-f2-b",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_prod_cmd}},
+        })
+        self.assertEqual(res_open_child["decision"], "deny")
+        self.assertIn("coding child chats are still open", res_open_child["reason"])
+
+        # Close child-f2-be -> still unverified -> integration gate DENIES prod promote
+        self._run_gm_json(["done", "--chat-id", "child-f2-be", "--no-archive"])
+        res_unver_prod = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-f2-b",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_prod_cmd}},
+        })
+        self.assertEqual(res_unver_prod["decision"], "deny")
+        self.assertIn("verify-integration", res_unver_prod["reason"])
+
+        # Record verify-integration -> prod promote by designated Release Regia is ALLOWED
+        self._run_gm_json(["verify-integration", "--root-id", "orch-f2-b"])
+        res_ok_prod = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-f2-b",
+            "cwd": str(repo_b),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_prod_cmd}},
+        })
+        self.assertEqual(res_ok_prod["decision"], "allow", res_ok_prod)
+
 
 if __name__ == "__main__":
     unittest.main()

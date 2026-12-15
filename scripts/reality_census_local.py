@@ -894,11 +894,17 @@ def run_ollama_premortem(
     idea: str = "",
     ollama_url: str = "http://127.0.0.1:11434",
     preferred_model: str = "",
+    allow_cold_ollama: bool = False,
+    _budget_start_ts: float | None = None,
 ) -> dict[str, Any]:
     """
     Executes 1 zero-context JSON Pre-Mortem request against local Ollama (127.0.0.1:11434)
-    if reachable and Mac RAM is healthy; falls back deterministically so tests never fail.
+    strictly within the <2.5s Reality Census budget:
+    - Polls /api/ps with timeout=0.8s; uses an already warm VRAM model with timeout=2.2s.
+    - Never cold-loads unloaded 9-38GB disk models unless allow_cold_ollama=True (--allow-cold-ollama),
+      falling back immediately at zero latency to _build_deterministic_premortem.
     """
+    t_start = _budget_start_ts if _budget_start_ts is not None else time.perf_counter()
     base_url = str(ollama_url or "http://127.0.0.1:11434").rstrip("/")
     fallback_risks = _build_deterministic_premortem(census, idea=idea)
 
@@ -913,7 +919,7 @@ def run_ollama_premortem(
 
     try:
         req_ps = urllib.request.Request(f"{base_url}/api/ps", method="GET")
-        with urllib.request.urlopen(req_ps, timeout=1.2) as resp_ps:
+        with urllib.request.urlopen(req_ps, timeout=0.8) as resp_ps:
             ps_data = json.loads(resp_ps.read().decode("utf-8", errors="ignore") or "{}")
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return {
@@ -924,24 +930,49 @@ def run_ollama_premortem(
             "risks": fallback_risks,
         }
 
-    chosen_model = str(preferred_model or "").strip()
-    if not chosen_model:
-        running = [
-            str(m.get("name") or "").strip()
-            for m in (ps_data.get("models") or [])
-            if isinstance(m, dict) and str(m.get("name") or "").strip()
-        ]
+    running = [
+        str(m.get("name") or m.get("model") or "").strip()
+        for m in (ps_data.get("models") or [])
+        if isinstance(m, dict)
+        and str(m.get("name") or m.get("model") or "").strip()
+        and "embed" not in str(m.get("name") or m.get("model") or "").lower()
+    ]
+
+    req_model = str(preferred_model or "").strip()
+    chosen_model = ""
+    is_warm = False
+
+    if req_model:
+        for rm in running:
+            if rm == req_model or ("." not in req_model and ":" not in req_model and rm.split(":", 1)[0] == req_model):
+                chosen_model = rm
+                is_warm = True
+                break
+        if not chosen_model and allow_cold_ollama:
+            chosen_model = req_model
+    else:
         for cand in PREFERRED_OLLAMA_MODELS:
             if cand in running:
                 chosen_model = cand
+                is_warm = True
                 break
         if not chosen_model and running:
             chosen_model = running[0]
+            is_warm = True
 
-    if not chosen_model:
+    if not chosen_model and not allow_cold_ollama:
+        return {
+            "ollama_available": False,
+            "mode": "deterministic_fallback",
+            "reason": "no_warm_ollama_model_in_vram",
+            "model": None,
+            "risks": fallback_risks,
+        }
+
+    if not chosen_model and allow_cold_ollama:
         try:
             req_tags = urllib.request.Request(f"{base_url}/api/tags", method="GET")
-            with urllib.request.urlopen(req_tags, timeout=1.2) as resp_tags:
+            with urllib.request.urlopen(req_tags, timeout=0.8) as resp_tags:
                 tags_data = json.loads(resp_tags.read().decode("utf-8", errors="ignore") or "{}")
             installed = [
                 str(m.get("name") or "").strip()
@@ -1002,6 +1033,12 @@ def run_ollama_premortem(
         "options": {"temperature": 0.1, "num_predict": 380},
     }).encode("utf-8")
 
+    if allow_cold_ollama and not is_warm:
+        gen_timeout = 20.0
+    else:
+        elapsed_so_far = time.perf_counter() - t_start
+        gen_timeout = 2.2 if elapsed_so_far < 0.15 else round(max(0.2, min(2.2, 2.35 - elapsed_so_far)), 3)
+
     try:
         req_gen = urllib.request.Request(
             f"{base_url}/api/generate",
@@ -1009,7 +1046,7 @@ def run_ollama_premortem(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req_gen, timeout=20.0) as resp_gen:
+        with urllib.request.urlopen(req_gen, timeout=gen_timeout) as resp_gen:
             gen_raw = json.loads(resp_gen.read().decode("utf-8", errors="ignore") or "{}")
         parsed = json.loads(str(gen_raw.get("response") or "{}"))
         raw_risks = parsed.get("risks") if isinstance(parsed, dict) else None
@@ -1053,6 +1090,7 @@ def run_reality_census(
     ollama_premortem: bool = False,
     ollama_url: str = "http://127.0.0.1:11434",
     ollama_model: str = "",
+    allow_cold_ollama: bool = False,
     caller_chat_id: str = "",
 ) -> dict[str, Any]:
     """Runs the complete read-only Local Reality Census (<2.5s) and returns a structured dict."""
@@ -1164,6 +1202,8 @@ def run_reality_census(
             idea=idea,
             ollama_url=ollama_url,
             preferred_model=ollama_model,
+            allow_cold_ollama=allow_cold_ollama,
+            _budget_start_ts=t0,
         )
         report["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
     return report
@@ -1174,7 +1214,8 @@ def add_reality_census_arguments(parser: argparse.ArgumentParser) -> argparse.Ar
     parser.add_argument("--files", "--file", dest="files", action="extend", nargs="*", default=[], help="Target file(s) to check for blast-radius and git history")
     parser.add_argument("--idea", default="", help="Brief summary of proposed architectural change for pre-mortem")
     parser.add_argument("--scan-root", default=None, help="Optional parent folder to scan at depth 1 for Cloud-Twin repositories")
-    parser.add_argument("--ollama-premortem", action="store_true", help="Run 1 zero-token local Ollama Gary Klein Pre-Mortem with deterministic fallback")
+    parser.add_argument("--ollama-premortem", action="store_true", help="Run 1 zero-token local Ollama Gary Klein Pre-Mortem (<2.5s warm-only budget) with deterministic fallback")
+    parser.add_argument("--allow-cold-ollama", action="store_true", help="Allow cold-loading an unloaded Ollama model from disk instead of immediate deterministic fallback")
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Local Ollama base URL")
     parser.add_argument("--ollama-model", default="", help="Optional local Ollama model override")
     parser.add_argument("--chat-id", default="", help="Optional caller chat_id to exclude self from active chat collision count")
@@ -1191,6 +1232,7 @@ def cmd_reality_census(args: argparse.Namespace) -> int:
         ollama_premortem=bool(getattr(args, "ollama_premortem", False)),
         ollama_url=getattr(args, "ollama_url", "http://127.0.0.1:11434"),
         ollama_model=getattr(args, "ollama_model", ""),
+        allow_cold_ollama=bool(getattr(args, "allow_cold_ollama", False)),
         caller_chat_id=getattr(args, "chat_id", ""),
     )
     if getattr(args, "json", False):

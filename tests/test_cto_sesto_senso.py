@@ -325,6 +325,133 @@ class CtoSestoSensoTestSuite(unittest.TestCase):
         self.assertEqual(audit_res["status"], "PASS", audit_res)
         self.assertEqual(audit_res["findings_count"], 0)
 
+    def test_04_ollama_premortem_strict_2_5s_budget_idle_no_cold_load_and_allow_cold_flag(self) -> None:
+        repo = self.scan_root / "repo_budget"
+        self._init_git_repo(repo)
+        (repo / ".firebaserc").write_text(json.dumps({"projects": {"default": "budget-cloud-1"}}), encoding="utf-8")
+
+        class _FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 1. Idle Ollama daemon (/api/ps has 0 warm models) WITHOUT --allow-cold-ollama:
+        #    MUST poll /api/ps (timeout=0.8), NEVER call /api/tags or /api/generate, and fall back at zero latency!
+        idle_calls: list[tuple[str, float]] = []
+
+        def _idle_urlopen(req, timeout=0.0):
+            idle_calls.append((req.full_url, float(timeout)))
+            if req.full_url.endswith("/api/ps"):
+                return _FakeResp({"models": []})
+            raise AssertionError(f"Cold-load call must NOT happen without --allow-cold-ollama: {req.full_url}")
+
+        with mock.patch.object(rcl, "_check_mac_memory_ok_for_ollama", return_value=True):
+            with mock.patch.object(rcl.urllib.request, "urlopen", side_effect=_idle_urlopen):
+                rep_idle = rcl.run_reality_census(
+                    repo_path=str(repo),
+                    idea="Idle daemon latency test",
+                    ollama_premortem=True,
+                )
+        self.assertLess(rep_idle["elapsed_ms"], 2500.0)
+        self.assertEqual(len(idle_calls), 1)
+        self.assertTrue(idle_calls[0][0].endswith("/api/ps"))
+        self.assertAlmostEqual(idle_calls[0][1], 0.8)
+        self.assertFalse(rep_idle["premortem"]["ollama_available"])
+        self.assertEqual(rep_idle["premortem"]["mode"], "deterministic_fallback")
+        self.assertEqual(rep_idle["premortem"]["reason"], "no_warm_ollama_model_in_vram")
+
+        # 2. Unloaded preferred --ollama-model without --allow-cold-ollama ALSO skips cold load
+        unloaded_calls: list[str] = []
+
+        def _other_warm_urlopen(req, timeout=0.0):
+            unloaded_calls.append(req.full_url)
+            if req.full_url.endswith("/api/ps"):
+                return _FakeResp({"models": [{"name": "llama3.2:1b"}]})
+            raise AssertionError(f"Cold model load must NOT trigger /api/generate: {req.full_url}")
+
+        with mock.patch.object(rcl, "_check_mac_memory_ok_for_ollama", return_value=True):
+            with mock.patch.object(rcl.urllib.request, "urlopen", side_effect=_other_warm_urlopen):
+                rep_unloaded = rcl.run_reality_census(
+                    repo_path=str(repo),
+                    idea="Requested heavy cold model",
+                    ollama_premortem=True,
+                    ollama_model="qwen2.5-coder:32b",
+                )
+        self.assertEqual(len(unloaded_calls), 1)
+        self.assertFalse(rep_unloaded["premortem"]["ollama_available"])
+        self.assertEqual(rep_unloaded["premortem"]["reason"], "no_warm_ollama_model_in_vram")
+
+        # 3. Warm model in VRAM: /api/ps timeout=0.8s, /api/generate timeout<=2.2s; clean fallback on timeout
+        warm_calls: list[tuple[str, float]] = []
+
+        def _warm_urlopen(req, timeout=0.0):
+            warm_calls.append((req.full_url, float(timeout)))
+            if req.full_url.endswith("/api/ps"):
+                return _FakeResp({"models": [{"name": "llama3.2:3b"}]})
+            if req.full_url.endswith("/api/generate"):
+                inner = json.dumps({
+                    "risks": [
+                        {"category": "true_danger", "title": "Warm VRAM check", "mitigation": "Fast path"},
+                    ]
+                })
+                return _FakeResp({"response": inner})
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+        with mock.patch.object(rcl, "_check_mac_memory_ok_for_ollama", return_value=True):
+            with mock.patch.object(rcl.urllib.request, "urlopen", side_effect=_warm_urlopen):
+                rep_warm = rcl.run_reality_census(
+                    repo_path=str(repo),
+                    idea="Warm model fast check",
+                    ollama_premortem=True,
+                )
+        self.assertEqual(len(warm_calls), 2)
+        self.assertAlmostEqual(warm_calls[0][1], 0.8)
+        self.assertLessEqual(warm_calls[1][1], 2.2)
+        self.assertTrue(rep_warm["premortem"]["ollama_available"])
+        self.assertEqual(rep_warm["premortem"]["model"], "llama3.2:3b")
+
+        # 4. Explicit --allow-cold-ollama via CLI allows /api/tags + cold /api/generate opt-in
+        cold_calls: list[tuple[str, float]] = []
+
+        def _cold_optin_urlopen(req, timeout=0.0):
+            cold_calls.append((req.full_url, float(timeout)))
+            if req.full_url.endswith("/api/ps"):
+                return _FakeResp({"models": []})
+            if req.full_url.endswith("/api/tags"):
+                return _FakeResp({"models": [{"name": "qwen2.5-coder:14b"}]})
+            if req.full_url.endswith("/api/generate"):
+                inner = json.dumps({
+                    "risks": [
+                        {"category": "paper_tiger_covered", "title": "Cold opt-in risk", "mitigation": "Guarded"},
+                    ]
+                })
+                return _FakeResp({"response": inner})
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+        with mock.patch.object(rcl, "_check_mac_memory_ok_for_ollama", return_value=True):
+            with mock.patch.object(rcl.urllib.request, "urlopen", side_effect=_cold_optin_urlopen):
+                rc_cli, cli_rep = self._run_gm_json([
+                    "reality-census",
+                    "--repo", str(repo),
+                    "--idea", "Explicit cold opt-in",
+                    "--ollama-premortem",
+                    "--allow-cold-ollama",
+                    "--json",
+                ])
+        self.assertEqual(rc_cli, 0)
+        self.assertEqual([u.rsplit("/", 1)[-1] for u, _ in cold_calls], ["ps", "tags", "generate"])
+        self.assertAlmostEqual(cold_calls[2][1], 20.0)
+        self.assertTrue(cli_rep["premortem"]["ollama_available"])
+        self.assertEqual(cli_rep["premortem"]["model"], "qwen2.5-coder:14b")
+
 
 if __name__ == "__main__":
     unittest.main()

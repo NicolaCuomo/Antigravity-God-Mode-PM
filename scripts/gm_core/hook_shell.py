@@ -15,9 +15,24 @@ def _get_reg_lib():
     return reg_lib
 
 
+_GIT_GLOBAL_OPTS_RX = (
+    r"(?:(?:"
+    r"-[Cc](?:\s+\S+|\S+)"
+    r"|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source)(?:=\S+|\s+\S+)"
+    r"|--exec-path(?:=\S+)?"
+    r"|-[pP]\b"
+    r"|--(?:no-pager|paginate|bare|no-replace-objects|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-optional-locks|no-lazy-fetch|no-advice|html-path|man-path|info-path)\b"
+    r")\s+)*"
+)
+
+FORBIDDEN_CHILD_GIT_SUBCMDS = frozenset({
+    "commit", "push", "merge", "rebase", "checkout", "restore", "reset", "clean", "stash", "switch",
+})
+REGIA_GATED_GIT_SUBCMDS = frozenset({"commit", "push"})
+
 FORBIDDEN_CHILD_GIT_DEPLOY_RX = re.compile(
-    r"(?:^|[;&|\s])(?:"
-    r"git\s+(?:-C\s+\S+\s+)?(?:commit|push|merge|rebase|checkout|restore|reset|clean|stash|switch)"
+    r"(?:^|[;&|({\s])(?:"
+    r"git\s+" + _GIT_GLOBAL_OPTS_RX + r"(?:commit|push|merge|rebase|checkout|restore|reset|clean|stash|switch)"
     r"|firebase\s+deploy"
     r"|gcloud\s+run\s+deploy"
     r"|wrangler\s+deploy"
@@ -27,8 +42,8 @@ FORBIDDEN_CHILD_GIT_DEPLOY_RX = re.compile(
 )
 
 REGIA_COMMIT_DEPLOY_RX = re.compile(
-    r"(?:^|[;&|\s])(?:"
-    r"git\s+(?:-C\s+\S+\s+)?(?:commit|push)"
+    r"(?:^|[;&|({\s])(?:"
+    r"git\s+" + _GIT_GLOBAL_OPTS_RX + r"(?:commit|push)"
     r"|firebase\s+deploy"
     r"|gcloud\s+run\s+deploy"
     r"|wrangler\s+deploy"
@@ -39,7 +54,7 @@ REGIA_COMMIT_DEPLOY_RX = re.compile(
 
 SAFE_READONLY_CMD_RX = re.compile(
     r"^\s*(?:"
-    r"git\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|branch|rev-parse|ls-files)"
+    r"git\s+" + _GIT_GLOBAL_OPTS_RX + r"(?:status|diff|log|show|branch|rev-parse|ls-files)"
     r"|ls|cat|head|tail|wc|pwd|which|echo|grep|rg|find|stat"
     r"|pytest|python3?\s+(?:-B\s+)?(?:-m\s+(?:pytest|py_compile|unittest)|(?:[^\s]+/)?security_audit\.py)"
     r"|npm\s+(?:run\s+(?:build|lint|typecheck|test)|test)|npx\s+tsc"
@@ -48,43 +63,43 @@ SAFE_READONLY_CMD_RX = re.compile(
 )
 
 MUTATIVE_GIT_SUBCMD_RX = re.compile(
-    r"(?:^|[;&|\s])git\s+(?:-C\s+([^\s;&|]+)\s+)?"
-    r"(?:commit|push|merge|rebase|checkout|restore|reset|clean|stash|switch|pull|cherry-pick|apply|am|rm|mv|add|tag)\b"
-    r"|(?:^|[;&|\s])git\s+(?:-C\s+([^\s;&|]+)\s+)?branch\s+-[dDmM]\b",
+    r"(?:^|[;&|({\s])git\s+" + _GIT_GLOBAL_OPTS_RX
+    + r"(?:commit|push|merge|rebase|checkout|restore|reset|clean|stash|switch|pull|cherry-pick|apply|am|rm|mv|add|tag)\b"
+    r"|(?:^|[;&|({\s])git\s+" + _GIT_GLOBAL_OPTS_RX + r"branch\s+-[dDmM]\b",
     re.IGNORECASE,
 )
 EXTENDED_PROD_MUTATE_CMD_RX = re.compile(
-    r"(?:^|[;&|])\s*(?:touch|mkdir|rmdir|ln|chmod|chown|install|truncate|rsync)\s+(.+?)(?:[;&|]|$)",
+    r"(?:^|[;&|({])\s*(?:touch|mkdir|rmdir|ln|chmod|chown|install|truncate|rsync)\s+(.+?)(?:[;&|)}]|$)",
     re.IGNORECASE,
 )
 INLINE_SCRIPT_EXEC_RX = re.compile(
-    r"(?:^|[;&|\s])(?:python3?(?:\.\d+)?\s+(?:[^\s;&|]*\s+)?-c\b|(?:ba|z)?sh\s+-c\b|node\s+-e\b|perl\s+-[ep]\b|ruby\s+-e\b|sed\s+-i\b|find\b.+-(?:delete|exec|execdir|ok|okdir)\b)",
+    r"(?:^|[;&|({\s])(?:python3?(?:\.\d+)?\s+(?:[^\s;&|()]*\s+)?-c\b|(?:ba|z)?sh\s+(?:-[a-zA-Z]+\s+)*-c\b|node\s+(?:--eval|-e|-p|--print)\b|perl\s+-[ep]\b|ruby\s+-e\b|sed\s+-i\b|find\b.+-(?:delete|exec|execdir|ok|okdir)\b)",
     re.IGNORECASE,
 )
 DEPLOY_CMD_RX = re.compile(
-    r"(?:^|[;&|\s])(?:firebase\s+deploy|gcloud\s+run\s+deploy|wrangler\s+deploy|vercel\s+(?:deploy|--prod))\b",
+    r"(?:^|[;&|({\s])(?:firebase\s+deploy|gcloud\s+run\s+deploy|wrangler\s+deploy|vercel\s+(?:deploy|--prod))\b",
     re.IGNORECASE,
 )
 ENTITY_LIVE_DEPLOY_RX = re.compile(
-    r"(?:^|[;&|\s])(?:"
+    r"(?:^|[;&|({\s])(?:"
     r"firebase\s+deploy\b"
     r"|gcloud\s+(?:run|functions)\s+deploy\b"
     r"|npm\s+publish\b"
-    r"|vercel\b[^;&|]*\s--prod(?=\s|$|[;&|])"
-    r"|netlify\s+deploy\b[^;&|]*\s--prod(?=\s|$|[;&|])"
+    r"|vercel\b[^;&|)]*\s--prod(?=\s|$|[;&|)}])"
+    r"|netlify\s+deploy\b[^;&|)]*\s--prod(?=\s|$|[;&|)}])"
     r")",
     re.IGNORECASE,
 )
 
 QUOTED_STRINGS_RX = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 HARMLESS_FD_REDIRECT_RX = re.compile(
-    r"(?:^|\s)(?:[0-2]?>&[0-2]|(?:[0-2]|&)?>{1,2}\s*/dev/null)(?=\s|$|[;&|])"
+    r"(?:^|\s)(?:[0-2]?>&[0-2]|(?:[0-2]|&)?>{1,2}\s*/dev/null)(?=\s|$|[;&|)}])"
 )
-SHELL_CHAINING_RX = re.compile(r"[;&|`<>]|\$\(")
-SHELL_REDIRECT_TARGET_RX = re.compile(r"(?:^|\s)(?:[0-2]|&)?>{1,2}\s*([^\s;&|]+)")
-SHELL_TEE_TARGET_RX = re.compile(r"\btee\s+(?:-a\s+)?([^\s;&|]+)")
-SHELL_MUTATE_CMD_RX = re.compile(r"(?:^|[;&|])\s*(?:rm|mv|cp)\s+(.+?)(?:[;&|]|$)")
-SHELL_CD_RX = re.compile(r"(?:^|[;&|])\s*cd\s+([^\s;&|]+)")
+SHELL_CHAINING_RX = re.compile(r"[;&|`<>()]|\$\(")
+SHELL_REDIRECT_TARGET_RX = re.compile(r"(?:^|\s)(?:[0-2]|&)?>{1,2}\s*([^\s;&|)}]+)")
+SHELL_TEE_TARGET_RX = re.compile(r"\btee\s+(?:-a\s+)?([^\s;&|)}]+)")
+SHELL_MUTATE_CMD_RX = re.compile(r"(?:^|[;&|({])\s*(?:rm|mv|cp)\s+(.+?)(?:[;&|)}]|$)")
+SHELL_CD_RX = re.compile(r"(?:^|[;&|({])\s*cd\s+([^\s;&|)}]+)")
 
 CHILD_SECRET_PATTERNS = [
     ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----")),
@@ -95,7 +110,7 @@ CHILD_SECRET_PATTERNS = [
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
 ]
 GREY_CHILD_CMD_RX = re.compile(
-    r"(?:^|[;&|\s])(?:"
+    r"(?:^|[;&|({\s])(?:"
     r"npm\s+(?:install|i|ci|add|uninstall|update)"
     r"|pnpm\s+(?:install|i|add|remove|dlx)"
     r"|yarn\s+(?:add|install|remove|dlx)"
@@ -196,11 +211,12 @@ def _scan_backticks(s: str, start_idx: int) -> tuple[str, int]:
 
 def extract_command_substitutions(cmd: str, max_depth: int = 4) -> list[str]:
     """
-    Recursively extracts all $(...) and `...` command substitutions that bash/zsh
-    expands (both unquoted and inside double quotes "...", NEVER inside single quotes '...').
+    Recursively extracts all $(...), `...`, and unquoted <(...) / >(...) command/process
+    substitutions that bash/zsh expands (both unquoted and inside double quotes "...",
+    NEVER inside single quotes '...').
     """
     s = str(cmd or "")
-    if not s or max_depth <= 0 or ("$(" not in s and "`" not in s):
+    if not s or max_depth <= 0 or ("$(" not in s and "`" not in s and "<(" not in s and ">(" not in s):
         return []
     found: list[str] = []
     n = len(s)
@@ -229,6 +245,14 @@ def extract_command_substitutions(cmd: str, max_depth: int = 4) -> list[str]:
                 found.extend(extract_command_substitutions(clean_inner, max_depth=max_depth - 1))
             i = next_i
             continue
+        if not in_double and ch in ("<", ">") and i + 1 < n and s[i + 1] == "(" and not (i > 0 and s[i - 1] == ch):
+            inner, next_i = _scan_dollar_paren(s, i + 2)
+            clean_inner = inner.strip()
+            if clean_inner:
+                found.append(clean_inner)
+                found.extend(extract_command_substitutions(clean_inner, max_depth=max_depth - 1))
+            i = next_i
+            continue
         if ch == "`":
             inner, next_i = _scan_backticks(s, i + 1)
             clean_inner = inner.strip()
@@ -239,6 +263,49 @@ def extract_command_substitutions(cmd: str, max_depth: int = 4) -> list[str]:
             continue
         i += 1
     return found
+
+
+def _strip_single_quoted_literals(cmd: str) -> tuple[str, bool]:
+    """
+    Replaces single-quoted literals ('...') with spaces while tracking double quotes ("...")
+    and backslash escapes accurately so "'" inside double quotes NEVER swallows text.
+    Returns (sanitized_string, quotes_balanced).
+    """
+    s = str(cmd or "")
+    out: list[str] = []
+    n = len(s)
+    i = 0
+    in_double = False
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            if i + 1 < n:
+                out.append(ch)
+                out.append(s[i + 1])
+                i += 2
+                continue
+            return "".join(out), False
+        if ch == "'" and not in_double:
+            i += 1
+            closed = False
+            while i < n:
+                if s[i] == "'":
+                    closed = True
+                    i += 1
+                    break
+                i += 1
+            if not closed:
+                return "".join(out), False
+            out.append(" ")
+            continue
+        if ch == '"':
+            in_double = not in_double
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), (not in_double)
 
 
 def _collapse_line_continuations(cmd: str) -> str:
@@ -293,6 +360,10 @@ def _matches_commit_or_deploy(rx: re.Pattern, cmd: str) -> bool:
     for sub in extract_command_substitutions(cmd):
         if rx.search(_strip_quoted_args(sub)):
             return True
+    if rx is FORBIDDEN_CHILD_GIT_DEPLOY_RX and _has_git_subcommand(cmd, FORBIDDEN_CHILD_GIT_SUBCMDS):
+        return True
+    if rx is REGIA_COMMIT_DEPLOY_RX and _has_git_subcommand(cmd, REGIA_GATED_GIT_SUBCMDS):
+        return True
     return False
 
 
@@ -392,75 +463,96 @@ def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
 
 
 
-def _extract_shell_write_targets(cmd: str, cwd: str, ws_path: str = "") -> list[str]:
-    """Extracts explicit redirect/tee/rm/mv/cp targets while skipping quoted strings, FD redirects, and /dev/null."""
-    unquoted = QUOTED_STRINGS_RX.sub(" ", cmd)
-    cleaned = HARMLESS_FD_REDIRECT_RX.sub(" ", unquoted)
+def _extract_shell_write_targets(cmd: str, cwd: str, ws_path: str = "", _depth: int = 0) -> list[str]:
+    """Extracts explicit unquoted redirect/tee/rm/mv/cp targets while respecting POSIX quotes and subshell cd scope."""
+    if not cmd or _depth > 4:
+        return []
     base_cwd = (cwd or ws_path or "").strip()
-    effective_cwd = base_cwd
-    for m_cd in SHELL_CD_RX.finditer(cleaned):
-        raw_cd = m_cd.group(1).strip().strip("'\"")
-        if not raw_cd or raw_cd.startswith("$"):
+    raw_pairs: list[tuple[str, str]] = []
+
+    for raw_seg, seg_cwd, seg_subs, _redir_in, redir_out in _iter_shell_segments_scoped(cmd, base_cwd):
+        for sub_cmd in seg_subs:
+            for sub_t in _extract_shell_write_targets(sub_cmd, seg_cwd, ws_path=ws_path, _depth=_depth + 1):
+                raw_pairs.append((sub_t, seg_cwd))
+        for rt in redir_out:
+            if rt and not rt.startswith("&"):
+                raw_pairs.append((rt, seg_cwd))
+        if not raw_seg:
             continue
-        cd_exp = os.path.expanduser(raw_cd)
-        if os.path.isabs(cd_exp):
-            effective_cwd = os.path.normpath(os.path.realpath(cd_exp))
-        elif effective_cwd:
-            effective_cwd = os.path.normpath(os.path.realpath(os.path.join(effective_cwd, cd_exp)))
-
-    targets: list[str] = []
-
-    for m in SHELL_REDIRECT_TARGET_RX.finditer(cleaned):
-        raw_t = m.group(1).strip().strip("'\"")
-        if raw_t and not raw_t.startswith("&"):
-            targets.append(raw_t)
-
-    for m in SHELL_TEE_TARGET_RX.finditer(cleaned):
-        raw_t = m.group(1).strip().strip("'\"")
-        if raw_t and not raw_t.startswith("-"):
-            targets.append(raw_t)
-
-    for m in SHELL_MUTATE_CMD_RX.finditer(cleaned):
-        segment = m.group(1)
-        try:
-            tokens = [tok for tok in shlex.split(segment) if not tok.startswith("-")]
-        except ValueError:
-            tokens = [tok for tok in segment.split() if not tok.startswith("-")]
-        if tokens:
-            if re.search(r"\brm\s+", m.group(0)):
-                targets.extend(tokens)
-            else:
-                targets.append(tokens[-1])
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        verb = _normalize_cli_binary_name(seg[0])
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    for sub_t in _extract_shell_write_targets(seg[1:][i + 1], seg_cwd, ws_path=ws_path, _depth=_depth + 1):
+                        raw_pairs.append((sub_t, seg_cwd))
+                    break
+        elif verb == "tee":
+            for tok in seg[1:]:
+                if tok and not tok.startswith("-"):
+                    raw_pairs.append((tok, seg_cwd))
+        elif verb in ("rm", "mv", "cp"):
+            non_flags = [tok for tok in seg[1:] if not tok.startswith("-")]
+            if non_flags:
+                if verb == "rm":
+                    for tok in non_flags:
+                        raw_pairs.append((tok, seg_cwd))
+                elif len(non_flags) >= 2:
+                    raw_pairs.append((non_flags[-1], seg_cwd))
 
     resolved: list[str] = []
-    for raw_t in targets:
-        if raw_t == "/dev/null" or raw_t.startswith("$"):
+    for raw_t, eff_cwd in raw_pairs:
+        clean_t = raw_t.strip().strip("'\"")
+        if not clean_t or clean_t == "/dev/null" or clean_t.startswith("$"):
             continue
-        if os.path.isabs(raw_t) or raw_t.startswith("~"):
-            abs_t = os.path.normpath(os.path.realpath(os.path.expanduser(raw_t)))
-        elif effective_cwd:
-            abs_t = os.path.normpath(os.path.realpath(os.path.join(effective_cwd, raw_t)))
+        if os.path.isabs(clean_t) or clean_t.startswith("~"):
+            abs_t = os.path.normpath(os.path.realpath(os.path.expanduser(clean_t)))
+        elif eff_cwd:
+            abs_t = os.path.normpath(os.path.realpath(os.path.join(eff_cwd, clean_t)))
         else:
             continue
         if ws_path and _is_under_dir(abs_t, ws_path):
             resolved.append(abs_t)
             continue
-        if _is_safe_temp_target(raw_t) or _is_safe_temp_target(abs_t):
+        if _is_safe_temp_target(clean_t) or _is_safe_temp_target(abs_t):
             continue
         resolved.append(abs_t)
     return resolved
 
 
 
-def _check_regia_commit_gate(reg: dict, node: dict, cmd: str) -> dict | None:
-    """Blocks git commit/deploy in Orchestrator while coding child chats remain open or unverified."""
-    deploy_info = detect_deploy_command(cmd)
-    is_cloud_deploy = bool(deploy_info and deploy_info.get("is_cloud_deploy"))
-    if not _matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd) and not is_cloud_deploy:
-        return None
-    reg_lib = _get_reg_lib()
+def _check_regia_commit_gate(
+    reg: dict,
+    node: dict,
+    cmd: str,
+    *,
+    cwd: str = "",
+    prod_paths: list[str] | None = None,
+    staging_path: str = "",
+) -> dict | None:
+    """Blocks git commit/push, cloud deploy, and prod promote in Orchestrator while coding child chats remain open or unverified."""
     root_id = node.get("root_chat_id") or node["chat_id"]
     tree = (reg.get("trees") or {}).get(root_id) or {}
+    env_cfg = tree.get("environments") if isinstance(tree.get("environments"), dict) else {}
+    eff_prod_paths = prod_paths if prod_paths is not None else list(tree.get("prod_paths") or env_cfg.get("prod_paths") or [])
+    eff_staging = staging_path or str(env_cfg.get("staging_path") or "").strip()
+    eff_cwd = cwd or str(node.get("workspace_path") or tree.get("workspace_path") or "").strip()
+
+    deploy_hits = detect_all_deploy_commands(
+        cmd,
+        cwd=eff_cwd,
+        prod_paths=eff_prod_paths,
+        staging_path=eff_staging,
+    )
+    is_deploy_or_prod_promote = any(
+        bool(d.get("is_cloud_deploy") or d.get("kind") == "god_mode_promote")
+        for d in deploy_hits
+    )
+    if not _matches_commit_or_deploy(REGIA_COMMIT_DEPLOY_RX, cmd) and not is_deploy_or_prod_promote:
+        return None
+    reg_lib = _get_reg_lib()
     coding_children = [
         n for n in (reg.get("nodes") or {}).values()
         if n.get("root_chat_id") == root_id
@@ -776,6 +868,9 @@ def _strip_wrapper_tokens(seg: list[str]) -> list[str]:
     idx = 0
     while idx < len(seg):
         tok = seg[idx]
+        if tok in ("{", "}", "then", "do", "else", "elif", "!"):
+            idx += 1
+            continue
         if "=" in tok and not tok.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
             idx += 1
             continue
@@ -855,6 +950,86 @@ def _strip_wrapper_tokens(seg: list[str]) -> list[str]:
     return seg[idx:]
 
 
+_GIT_GLOBAL_VALUE_FLAGS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source",
+})
+
+
+def _extract_git_subcommand_and_args(seg: list[str], cur_cwd: str = "") -> tuple[str, list[str], str]:
+    """Parses a 'git' token list into (subcommand, subcmd_args, effective_git_dir) across any global Git flags."""
+    eff_dir = cur_cwd
+    i = 1
+    while i < len(seg):
+        tok = seg[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok == "-C" and i + 1 < len(seg):
+            eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
+            i += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            eff_dir = _resolve_dir_token(tok[2:], eff_dir)
+            i += 1
+            continue
+        if tok in _GIT_GLOBAL_VALUE_FLAGS and i + 1 < len(seg):
+            if tok == "--work-tree":
+                eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
+            elif tok == "--git-dir":
+                gd = _resolve_dir_token(seg[i + 1], eff_dir)
+                if gd and os.path.basename(gd) == ".git":
+                    eff_dir = os.path.dirname(gd)
+            i += 2
+            continue
+        if tok.startswith("--work-tree="):
+            eff_dir = _resolve_dir_token(tok.split("=", 1)[1], eff_dir)
+            i += 1
+            continue
+        if tok.startswith("--git-dir="):
+            gd = _resolve_dir_token(tok.split("=", 1)[1], eff_dir)
+            if gd and os.path.basename(gd) == ".git":
+                eff_dir = os.path.dirname(gd)
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok.lower(), seg[i + 1:], eff_dir
+    if i < len(seg) and not seg[i].startswith("-"):
+        return seg[i].lower(), seg[i + 1:], eff_dir
+    return "", [], eff_dir
+
+
+def _has_git_subcommand(cmd: str, target_subcmds: frozenset[str], _depth: int = 0) -> bool:
+    """Detects target Git subcommands across arbitrary global Git flags, wrappers, subshells, and bash -c."""
+    if not cmd or _depth > 4:
+        return False
+    for raw_seg, _seg_cwd, seg_subs, _rin, _rout in _iter_shell_segments_scoped(cmd, ""):
+        for sub_cmd in seg_subs:
+            if _has_git_subcommand(sub_cmd, target_subcmds, _depth=_depth + 1):
+                return True
+        if not raw_seg:
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        verb = _normalize_cli_binary_name(seg[0])
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    if _has_git_subcommand(seg[1:][i + 1], target_subcmds, _depth=_depth + 1):
+                        return True
+                    break
+        if verb != "git":
+            continue
+        subcmd, sub_args, _ = _extract_git_subcommand_and_args(seg)
+        if not subcmd or any(t in ("--dry-run", "-n", "-h", "--help") for t in sub_args):
+            continue
+        if subcmd in target_subcmds:
+            return True
+    return False
+
+
 def _strip_descriptive_flag_values(seg: list[str]) -> list[str]:
     """Removes descriptive text flag values (-m, --notes, --summary, --brief, etc.) after $() was already extracted."""
     if not seg:
@@ -863,16 +1038,7 @@ def _strip_descriptive_flag_values(seg: list[str]) -> list[str]:
     is_git = verb == "git"
     git_sub = ""
     if is_git:
-        k = 1
-        while k < len(seg):
-            if seg[k] in ("-C", "-c", "--git-dir", "--work-tree") and k + 1 < len(seg):
-                k += 2
-                continue
-            if seg[k].startswith("-"):
-                k += 1
-                continue
-            git_sub = seg[k].lower()
-            break
+        git_sub, _, _ = _extract_git_subcommand_and_args(seg)
 
     out: list[str] = [seg[0]]
     i = 1
@@ -902,32 +1068,6 @@ def _strip_descriptive_flag_values(seg: list[str]) -> list[str]:
         out.append(tok)
         i += 1
     return out
-
-
-def _extract_git_subcommand_and_args(seg: list[str], cur_cwd: str = "") -> tuple[str, list[str], str]:
-    """Parses a 'git' token list into (subcommand, subcmd_args, effective_git_dir)."""
-    eff_dir = cur_cwd
-    i = 1
-    while i < len(seg):
-        tok = seg[i]
-        if tok == "-C" and i + 1 < len(seg):
-            eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
-            i += 2
-            continue
-        if tok in ("-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(seg):
-            if tok == "--work-tree":
-                eff_dir = _resolve_dir_token(seg[i + 1], eff_dir)
-            i += 2
-            continue
-        if tok.startswith("--work-tree="):
-            eff_dir = _resolve_dir_token(tok.split("=", 1)[1], eff_dir)
-            i += 1
-            continue
-        if tok.startswith("-"):
-            i += 1
-            continue
-        return tok.lower(), seg[i + 1:], eff_dir
-    return "", [], eff_dir
 
 
 def _is_shell_syntax_check(verb: str, rest: list[str]) -> bool:
@@ -1172,41 +1312,44 @@ def _is_local_staging_promote_target(
     return bool(re.search(r"(?:^|[/._-])staging(?:$|[/._-])", check_str))
 
 
-def detect_deploy_command(
+def detect_all_deploy_commands(
     cmd: str,
     _depth: int = 0,
     *,
     cwd: str = "",
     prod_paths: list[str] | None = None,
     staging_path: str = "",
-) -> dict | None:
-    """Detects cloud deploys, mutating cloud CLIs, inline deploy one-liners, deploy scripts, and prod promote."""
+) -> list[dict]:
+    """
+    Collects ALL deploy invocations across command chains, (...) subshells, { ...; } brace groups,
+    and $(...) / `...` substitutions while tracking cur_cwd strictly in real execution order
+    (a $() in segment i inherits cur_cwd BEFORE segment i, never a cd from segment i+1;
+    a cd inside (...) subshell never leaks to outer segments).
+    """
     if not cmd or _depth > 4:
-        return None
+        return []
 
-    # 1. Inspect command substitutions $(...) and `...` first (even inside double-quoted descriptive flags!)
-    eff_for_subs = _resolve_effective_cwd(cmd, cwd) if cwd else _resolve_effective_cwd(cmd, "")
-    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
-        sub_hit = detect_deploy_command(
-            sub_cmd,
-            _depth=_depth + 1,
-            cwd=eff_for_subs,
-            prod_paths=prod_paths,
-            staging_path=staging_path,
-        )
-        if sub_hit:
-            return sub_hit
+    hits: list[dict] = []
+    for raw_seg, seg_base_cwd, seg_subs, _redir_in, _redir_out in _iter_shell_segments_scoped(cmd, cwd):
+        # 1. Word expansions $(...) / `...` / <(...) evaluate BEFORE the segment command itself
+        for sub_cmd in seg_subs:
+            hits.extend(
+                detect_all_deploy_commands(
+                    sub_cmd,
+                    _depth=_depth + 1,
+                    cwd=seg_base_cwd,
+                    prod_paths=prod_paths,
+                    staging_path=staging_path,
+                )
+            )
 
-    cur_cwd = str(cwd or "").strip()
-    for raw_seg in _split_shell_segments(cmd):
         if not raw_seg:
             continue
         raw_verb = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
-        if raw_verb in ("cd", "pushd") and len(raw_seg) >= 2:
-            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+        if raw_verb in ("cd", "pushd"):
             continue
 
-        seg_cwd = _extract_segment_dir_override(raw_seg, cur_cwd)
+        seg_cwd = _extract_segment_dir_override(raw_seg, seg_base_cwd)
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
@@ -1236,44 +1379,44 @@ def detect_deploy_command(
             fb_sub = fb_pos[0].lower() if fb_pos else ""
             if fb_sub in _FIREBASE_MUTATING_SUBCMDS:
                 kind = "firebase_deploy" if fb_sub == "deploy" else f"firebase_{fb_sub.replace(':', '_')}"
-                return _hit(kind, is_cloud=True, allow_short_p=True)
+                hits.append(_hit(kind, is_cloud=True, allow_short_p=True))
             continue
 
         if verb == "gcloud":
             g_kind = _match_gcloud_mutating(rest)
             if g_kind:
-                return _hit(g_kind, is_cloud=True)
+                hits.append(_hit(g_kind, is_cloud=True))
             continue
 
         if verb == "docker":
             d_pos = [t.lower() for t in rest if not t.startswith("-")]
             if d_pos[:1] == ["push"] or d_pos[:2] == ["image", "push"]:
-                return _hit("docker_push", is_cloud=True)
+                hits.append(_hit("docker_push", is_cloud=True))
             continue
 
         if verb == "terraform":
             tf_pos = [t.lower() for t in rest if not t.startswith("-")]
             if tf_pos and tf_pos[0] in ("apply", "destroy"):
-                return _hit(f"terraform_{tf_pos[0]}", is_cloud=True)
+                hits.append(_hit(f"terraform_{tf_pos[0]}", is_cloud=True))
             continue
 
         if verb == "wrangler":
             w_pos = [t.lower() for t in rest if not t.startswith("-")]
             if w_pos and w_pos[0] in ("deploy", "publish"):
-                return _hit("wrangler_deploy", is_cloud=True)
+                hits.append(_hit("wrangler_deploy", is_cloud=True))
             continue
 
         if verb == "vercel":
             v_pos = [t.lower() for t in _extract_positional_args(rest, frozenset({"--cwd", "--project-dir", "--scope", "-S", "-t", "--token", "-A", "--local-config"}))]
             first_v = v_pos[0] if v_pos else ""
             if first_v == "deploy" or "--prod" in rest or (not first_v and not any(t in ("-v", "--version") for t in rest)) or (first_v and first_v not in _VERCEL_NON_DEPLOY_SUBCMDS):
-                return _hit("vercel_deploy", is_cloud=True)
+                hits.append(_hit("vercel_deploy", is_cloud=True))
             continue
 
         if verb == "netlify":
             n_pos = [t.lower() for t in rest if not t.startswith("-")]
             if n_pos and n_pos[0] == "deploy":
-                return _hit("netlify_deploy", is_cloud=True)
+                hits.append(_hit("netlify_deploy", is_cloud=True))
             continue
 
         if verb == "npm":
@@ -1281,7 +1424,7 @@ def detect_deploy_command(
             s1 = npm_pos[0] if npm_pos else ""
             s2 = npm_pos[1] if len(npm_pos) > 1 else ""
             if s1 == "publish" or s1.startswith("deploy") or (s1 == "run" and s2.startswith("deploy")):
-                return _hit("npm_run_deploy", is_cloud=True)
+                hits.append(_hit("npm_run_deploy", is_cloud=True))
             continue
 
         if verb in ("pnpm", "yarn"):
@@ -1289,54 +1432,55 @@ def detect_deploy_command(
             s1 = pm_pos[0] if pm_pos else ""
             s2 = pm_pos[1] if len(pm_pos) > 1 else ""
             if s1 == "publish" or s1.startswith("deploy") or (s1 == "run" and s2.startswith("deploy")):
-                return _hit(f"{verb}_deploy", is_cloud=True)
+                hits.append(_hit(f"{verb}_deploy", is_cloud=True))
             continue
 
         if verb == "make":
             m_pos = [t.lower() for t in _extract_positional_args(rest, frozenset({"-C", "--directory", "-f", "--file"}))]
             if any(t.startswith("deploy") for t in m_pos):
-                return _hit("make_deploy", is_cloud=True)
+                hits.append(_hit("make_deploy", is_cloud=True))
             continue
 
         if verb == "launchctl":
             low_rest = [t.lower() for t in rest]
             if any(t.startswith("system/") or "/launchdaemons" in t for t in low_rest):
-                return _hit("launchctl_system", is_cloud=True)
+                hits.append(_hit("launchctl_system", is_cloud=True))
             continue
 
         if verb in ("source", ".") and rest:
             s_tok = rest[0]
             s_base = os.path.basename(s_tok.replace("\\", "/")).lower()
             if _DEPLOY_SHELL_SCRIPT_RX.match(s_base):
-                return _hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(s_tok, seg_cwd))
+                hits.append(_hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(s_tok, seg_cwd)))
             continue
 
         if _DEPLOY_SCRIPT_NAME_RX.match(verb):
-            return _hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(raw_cmd, seg_cwd))
+            hits.append(_hit("deploy_script", is_cloud=True, allow_short_p=True, eff_d=_refine_script_effective_dir(raw_cmd, seg_cwd)))
+            continue
 
         if verb in ("bash", "sh", "zsh"):
             for i, tok in enumerate(rest):
                 if tok == "-c" and i + 1 < len(rest):
-                    inner = detect_deploy_command(
-                        rest[i + 1],
-                        _depth=_depth + 1,
-                        cwd=seg_cwd,
-                        prod_paths=prod_paths,
-                        staging_path=staging_path,
+                    hits.extend(
+                        detect_all_deploy_commands(
+                            rest[i + 1],
+                            _depth=_depth + 1,
+                            cwd=seg_cwd,
+                            prod_paths=prod_paths,
+                            staging_path=staging_path,
+                        )
                     )
-                    if inner:
-                        return inner
                     break
                 if not tok.startswith("-"):
                     s_base = os.path.basename(tok.replace("\\", "/")).lower()
                     if _DEPLOY_SHELL_SCRIPT_RX.match(s_base):
                         eff_s = _refine_script_effective_dir(tok, seg_cwd)
-                        return {
+                        hits.append({
                             "kind": "deploy_script",
                             "is_cloud_deploy": True,
                             "project_args": _extract_project_flags_from_tokens(rest[i + 1:], allow_short_p=True),
                             "effective_dir": eff_s,
-                        }
+                        })
                     break
             continue
 
@@ -1346,7 +1490,7 @@ def detect_deploy_command(
                     inl = _detect_inline_code_deploy(rest[i + 1])
                     if inl:
                         inl["effective_dir"] = seg_cwd
-                        return inl
+                        hits.append(inl)
                     break
             continue
 
@@ -1364,7 +1508,8 @@ def detect_deploy_command(
                 idx += 1
             if inline_hit:
                 inline_hit["effective_dir"] = seg_cwd
-                return inline_hit
+                hits.append(inline_hit)
+                continue
             if idx < len(rest):
                 s_tok = rest[idx]
                 s_base = os.path.basename(s_tok.replace("\\", "/")).lower()
@@ -1383,43 +1528,63 @@ def detect_deploy_command(
                         tgt_abs = _resolve_dir_token(raw_tgt, seg_cwd) if raw_tgt else ""
                         if _is_local_staging_promote_target(tgt_abs, raw_tgt, prod_paths=prod_paths, staging_path=staging_path):
                             continue
-                        return {
+                        hits.append({
                             "kind": "god_mode_promote",
                             "is_cloud_deploy": False,
                             "project_args": [],
                             "effective_dir": tgt_abs or seg_cwd,
                             "target_dir": tgt_abs,
-                        }
+                        })
                 elif _DEPLOY_PY_SCRIPT_RX.match(s_base):
                     eff_py = _refine_script_effective_dir(s_tok, seg_cwd)
-                    return {
+                    hits.append({
                         "kind": "deploy_script",
                         "is_cloud_deploy": True,
                         "project_args": _extract_project_flags_from_tokens(rest[idx + 1:]),
                         "effective_dir": eff_py,
-                    }
-    return None
+                    })
+    return hits
+
+
+def detect_deploy_command(
+    cmd: str,
+    _depth: int = 0,
+    *,
+    cwd: str = "",
+    prod_paths: list[str] | None = None,
+    staging_path: str = "",
+) -> dict | None:
+    """Detects the first cloud deploy, mutating cloud CLI, inline deploy one-liner, deploy script, or prod promote."""
+    hits = detect_all_deploy_commands(
+        cmd,
+        _depth=_depth,
+        cwd=cwd,
+        prod_paths=prod_paths,
+        staging_path=staging_path,
+    )
+    return hits[0] if hits else None
 
 
 def resolve_command_effective_dir(cmd: str, base_cwd: str = "") -> str:
-    """Resolves the effective target directory of a deploy/git command tracking cd, git -C, npm --prefix, --project-dir."""
+    """Resolves the effective target directory of a deploy/git command tracking cd (with subshell isolation), git -C, npm --prefix, --project-dir."""
     if not cmd:
         return str(base_cwd or "").strip()
     d_info = detect_deploy_command(cmd, cwd=base_cwd)
     if d_info and str(d_info.get("effective_dir") or "").strip():
         return str(d_info["effective_dir"]).strip()
-    cur_cwd = str(base_cwd or "").strip()
-    last_override = cur_cwd
-    for raw_seg in _split_shell_segments(cmd):
+    last_override = str(base_cwd or "").strip()
+    for raw_seg, seg_cwd, _subs, _rin, _rout in _iter_shell_segments_scoped(cmd, base_cwd):
         if not raw_seg:
             continue
         v = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
         if v in ("cd", "pushd") and len(raw_seg) >= 2:
-            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
-            last_override = cur_cwd
             continue
-        last_override = _extract_segment_dir_override(raw_seg, cur_cwd)
-    return last_override or cur_cwd
+        seg = _strip_wrapper_tokens(raw_seg)
+        if seg and _normalize_cli_binary_name(seg[0]) == "git":
+            _, _, last_override = _extract_git_subcommand_and_args(seg, seg_cwd)
+        else:
+            last_override = _extract_segment_dir_override(raw_seg, seg_cwd)
+    return last_override or _resolve_effective_cwd(cmd, base_cwd)
 
 
 def extract_explicit_project_targets(cmd: str) -> set[str]:
@@ -1427,8 +1592,7 @@ def extract_explicit_project_targets(cmd: str) -> set[str]:
     targets: set[str] = set()
     if not cmd:
         return targets
-    d_info = detect_deploy_command(cmd)
-    if d_info:
+    for d_info in detect_all_deploy_commands(cmd):
         for p in d_info.get("project_args") or []:
             if str(p or "").strip():
                 targets.add(str(p).strip().lower())
@@ -1452,33 +1616,29 @@ def extract_deploy_cloud_targets(cmd: str, *candidate_dirs: str) -> set[str]:
     return targets
 
 
-def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
-    """
-    Token-exact detector for blanket staging/commit in Release Regia repos:
-    - git add . / -A / --all / * / -u / --update
-    - git commit -a / -am / -sam / --all / -o . / .
-    Never blocks explicit paths like 'git add ./config.py' or 'git add tests/test_*.py' or 'git commit -m "... -a"'.
-    """
+def extract_blanket_git_add_dirs(cmd: str, cwd: str = "", _depth: int = 0) -> list[str]:
+    """Returns effective git directories for all blanket git add / git commit -a invocations in cmd."""
     if not cmd or _depth > 3:
-        return False
-    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
-        if detect_blanket_git_add(sub_cmd, _depth=_depth + 1):
-            return True
-
-    for raw_seg in _split_shell_segments(cmd):
+        return []
+    hits: list[str] = []
+    for raw_seg, seg_cwd, seg_subs, _rin, _rout in _iter_shell_segments_scoped(cmd, cwd):
+        for sub_cmd in seg_subs:
+            hits.extend(extract_blanket_git_add_dirs(sub_cmd, cwd=seg_cwd, _depth=_depth + 1))
+        if not raw_seg:
+            continue
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
         verb = _normalize_cli_binary_name(seg[0])
         if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
             for i, tok in enumerate(seg[1:]):
-                if tok == "-c" and i + 2 < len(seg) + 1:
-                    if i + 1 < len(seg[1:]) and detect_blanket_git_add(seg[1:][i + 1], _depth=_depth + 1):
-                        return True
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    hits.extend(extract_blanket_git_add_dirs(seg[1:][i + 1], cwd=seg_cwd, _depth=_depth + 1))
                     break
         if verb != "git":
             continue
-        subcmd, sub_args, _ = _extract_git_subcommand_and_args(seg)
+        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, seg_cwd)
+        eff_gd = git_dir or seg_cwd or ""
         if subcmd == "add":
             if any(t in ("--dry-run", "-n", "-h", "--help") for t in sub_args):
                 continue
@@ -1492,21 +1652,24 @@ def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
                     continue
                 if not after_dd:
                     if tok in ("-A", "--all", "-u", "--update", "--no-ignore-removal"):
-                        return True
+                        hits.append(eff_gd)
+                        break
                     if tok in ("--chmod", "--pathspec-from-file") and j + 1 < len(sub_args):
                         j += 2
                         continue
                     if tok.startswith("-") and not tok.startswith("--"):
                         flags_str = tok[1:]
                         if "A" in flags_str or "u" in flags_str:
-                            return True
+                            hits.append(eff_gd)
+                            break
                         j += 1
                         continue
                     if tok.startswith("--"):
                         j += 1
                         continue
                 if tok in (".", "./", "*", ":/", ":/*"):
-                    return True
+                    hits.append(eff_gd)
+                    break
                 j += 1
         elif subcmd == "commit":
             if any(t in ("--dry-run", "-h", "--help") for t in sub_args):
@@ -1527,7 +1690,8 @@ def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
                     continue
                 if not after_dd:
                     if tok == "--all":
-                        return True
+                        hits.append(eff_gd)
+                        break
                     if tok in value_flags:
                         j += 2 if (j + 1 < len(sub_args)) else 1
                         continue
@@ -1537,20 +1701,35 @@ def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
                     if tok.startswith("-"):
                         chars = tok[1:]
                         consume_next = False
+                        matched_all = False
                         for pos_idx, ch in enumerate(chars):
                             if ch == "a":
-                                return True
+                                hits.append(eff_gd)
+                                matched_all = True
+                                break
                             if ch in ("m", "F", "c", "C", "t", "u", "S"):
-                                # Any remaining chars in this cluster are attached arg (e.g. -m"msg -a")
                                 if pos_idx == len(chars) - 1 and ch in ("m", "F", "c", "C", "t"):
                                     consume_next = True
                                 break
+                        if matched_all:
+                            break
                         j += 2 if (consume_next and j + 1 < len(sub_args)) else 1
                         continue
                 if tok in (".", "./", "*", ":/", ":/*"):
-                    return True
+                    hits.append(eff_gd)
+                    break
                 j += 1
-    return False
+    return hits
+
+
+def detect_blanket_git_add(cmd: str, _depth: int = 0) -> bool:
+    """
+    Token-exact detector for blanket staging/commit in Release Regia repos:
+    - git add . / -A / --all / * / -u / --update
+    - git commit -a / -am / -sam / --all / -o . / .
+    Never blocks explicit paths like 'git add ./config.py' or 'git add tests/test_*.py' or 'git commit -m "... -a"'.
+    """
+    return bool(extract_blanket_git_add_dirs(cmd, _depth=_depth))
 
 
 def _read_git_head_branch_fast(repo_dir: str) -> str:
@@ -1599,26 +1778,21 @@ def _read_git_head_branch_fast(repo_dir: str) -> str:
     return ""
 
 
-def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> dict | None:
+def detect_all_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> list[dict]:
     """
-    Detects destructive Git commands (git reset --hard, git push --force/-f/--force-with-lease)
-    and git push targeting production branches (main, master, prod, production).
+    Collects ALL destructive Git commands (git reset --hard, git push --force/-f/--force-with-lease)
+    and git push targeting production branches (main, master, prod, production) in real execution order.
     """
     if not cmd or _depth > 3:
-        return None
-    eff_sub_cwd = _resolve_effective_cwd(cmd, cwd)
-    for sub_cmd in extract_command_substitutions(cmd, max_depth=1):
-        hit = detect_destructive_or_prod_git(sub_cmd, cwd=eff_sub_cwd, _depth=_depth + 1)
-        if hit:
-            return hit
-
-    cur_cwd = str(cwd or "").strip()
-    for raw_seg in _split_shell_segments(cmd):
+        return []
+    hits: list[dict] = []
+    for raw_seg, seg_cwd, seg_subs, _rin, _rout in _iter_shell_segments_scoped(cmd, cwd):
+        for sub_cmd in seg_subs:
+            hits.extend(detect_all_destructive_or_prod_git(sub_cmd, cwd=seg_cwd, _depth=_depth + 1))
         if not raw_seg:
             continue
         rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
-        if rv in ("cd", "pushd") and len(raw_seg) >= 2:
-            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+        if rv in ("cd", "pushd"):
             continue
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
@@ -1627,17 +1801,16 @@ def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> 
         if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
             for i, tok in enumerate(seg[1:]):
                 if tok == "-c" and i + 1 < len(seg[1:]):
-                    hit = detect_destructive_or_prod_git(seg[1:][i + 1], cwd=cur_cwd, _depth=_depth + 1)
-                    if hit:
-                        return hit
+                    hits.extend(detect_all_destructive_or_prod_git(seg[1:][i + 1], cwd=seg_cwd, _depth=_depth + 1))
                     break
         if verb != "git":
             continue
-        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, cur_cwd)
+        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, seg_cwd)
         if any(t in ("--dry-run", "-n", "-h", "--help") for t in sub_args):
             continue
         if subcmd == "reset" and "--hard" in sub_args:
-            return {"kind": "git_reset_hard", "is_destructive": True, "effective_dir": git_dir}
+            hits.append({"kind": "git_reset_hard", "is_destructive": True, "effective_dir": git_dir})
+            continue
         if subcmd == "push":
             is_force = False
             pos: list[str] = []
@@ -1675,7 +1848,6 @@ def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> 
                 if dst:
                     target_branches.append(dst.lower())
             if not target_branches and len(pos) <= 1:
-                # Bare 'git push' or 'git push origin' -> inspect HEAD branch if on main/master/prod/production
                 head_br = _read_git_head_branch_fast(git_dir).lower()
                 if head_br:
                     target_branches.append(head_br)
@@ -1684,20 +1856,29 @@ def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> 
 
             prod_hits = sorted(set(target_branches) & PROD_GIT_BRANCHES)
             if is_force:
-                return {
+                hits.append({
                     "kind": "git_push_force",
                     "is_destructive": True,
                     "prod_branches": prod_hits,
                     "effective_dir": git_dir,
-                }
-            if prod_hits:
-                return {
+                })
+            elif prod_hits:
+                hits.append({
                     "kind": "git_push_prod_branch",
                     "is_destructive": False,
                     "prod_branches": prod_hits,
                     "effective_dir": git_dir,
-                }
-    return None
+                })
+    return hits
+
+
+def detect_destructive_or_prod_git(cmd: str, cwd: str = "", _depth: int = 0) -> dict | None:
+    """
+    Detects destructive Git commands (git reset --hard, git push --force/-f/--force-with-lease)
+    and git push targeting production branches (main, master, prod, production).
+    """
+    hits = detect_all_destructive_or_prod_git(cmd, cwd=cwd, _depth=_depth)
+    return hits[0] if hits else None
 
 
 def extract_git_commit_context(cmd: str, base_cwd: str = "") -> dict | None:
@@ -1707,7 +1888,6 @@ def extract_git_commit_context(cmd: str, base_cwd: str = "") -> dict | None:
     """
     if not cmd:
         return None
-    cur_cwd = str(base_cwd or "").strip()
     staged_in_chain: list[str] = []
     commit_paths: list[str] = []
     commit_dir = ""
@@ -1720,17 +1900,16 @@ def extract_git_commit_context(cmd: str, base_cwd: str = "") -> dict | None:
         "--pathspec-from-file",
     }
 
-    for raw_seg in _split_shell_segments(cmd):
+    for raw_seg, seg_cwd, _subs, _rin, _rout in _iter_shell_segments_scoped(cmd, base_cwd):
         if not raw_seg:
             continue
         rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
-        if rv in ("cd", "pushd") and len(raw_seg) >= 2:
-            cur_cwd = _resolve_dir_token(raw_seg[1], cur_cwd)
+        if rv in ("cd", "pushd"):
             continue
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg or _normalize_cli_binary_name(seg[0]) != "git":
             continue
-        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, cur_cwd)
+        subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, seg_cwd)
         if subcmd == "add":
             after_dd = False
             j = 0
@@ -1752,7 +1931,7 @@ def extract_git_commit_context(cmd: str, base_cwd: str = "") -> dict | None:
             if any(t in ("--dry-run", "-h", "--help") for t in sub_args):
                 continue
             has_commit = True
-            commit_dir = git_dir or cur_cwd
+            commit_dir = git_dir or seg_cwd
             after_dd = False
             j = 0
             while j < len(sub_args):
@@ -1824,14 +2003,22 @@ def _prod_deny_reason(target_label: str, prod_match: str, dev_path: str, reg_lib
 
 
 def _resolve_effective_cwd(cmd: str, base_cwd: str) -> str:
-    eff = base_cwd
-    for raw_seg in _split_shell_segments(cmd):
-        if not raw_seg:
-            continue
-        v = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
-        if v in ("cd", "pushd") and len(raw_seg) >= 2:
-            eff = _resolve_dir_token(raw_seg[1], eff)
-    return eff
+    """Resolves final outer-shell effective cwd, isolating any cd inside (...) POSIX subshells."""
+    cwd_by_scope: dict[tuple[int, ...], str] = {(0,): str(base_cwd or "").strip()}
+    for raw_seg, scope_path, _subs, _rin, _rout in _parse_shell_segments_scoped(cmd):
+        if scope_path not in cwd_by_scope:
+            p_cwd = cwd_by_scope[(0,)]
+            for k in range(len(scope_path) - 1, 0, -1):
+                pfx = scope_path[:k]
+                if pfx in cwd_by_scope:
+                    p_cwd = cwd_by_scope[pfx]
+                    break
+            cwd_by_scope[scope_path] = p_cwd
+        if raw_seg:
+            v = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+            if v in ("cd", "pushd") and len(raw_seg) >= 2:
+                cwd_by_scope[scope_path] = _resolve_dir_token(raw_seg[1], cwd_by_scope[scope_path])
+    return cwd_by_scope[(0,)]
 
 
 
@@ -1904,35 +2091,382 @@ def _is_strictly_readonly_for_prod(cmd: str) -> bool:
 
 
 
-def _split_shell_segments(cmd: str) -> list[list[str]]:
-    """Splits a shell command into per-invocation token lists across ; && || | and unquoted newlines."""
-    collapsed = _collapse_line_continuations(cmd)
-    try:
-        lex = shlex.shlex(collapsed, posix=True, punctuation_chars=";&|\n")
-        lex.whitespace = " \t\r"
-        lex.whitespace_split = True
-        raw_tokens = list(lex)
-    except ValueError:
-        segments_fb: list[list[str]] = []
-        for chunk in re.split(r"(?:\r?\n|&&|\|\||[;|])", collapsed):
-            toks = [t.strip("'\"") for t in chunk.split() if t.strip()]
-            if toks:
-                segments_fb.append(toks)
-        return segments_fb
+def _scan_braced_param(s: str, start_idx: int, seg_subs: list[str]) -> tuple[str, int]:
+    """Scans inside ${ ... } starting right after '${', capturing any nested $() / `...` into seg_subs."""
+    n = len(s)
+    i = start_idx
+    depth = 1
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and s[i] != "'":
+                i += 1
+            i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                c2 = s[i]
+                if c2 == "\\":
+                    i += 2
+                    continue
+                if c2 == '"':
+                    i += 1
+                    break
+                if c2 == "$" and i + 1 < n and s[i + 1] == "(":
+                    inner, i = _scan_dollar_paren(s, i + 2)
+                    if inner.strip():
+                        seg_subs.append(inner.strip())
+                    continue
+                if c2 == "`":
+                    inner, i = _scan_backticks(s, i + 1)
+                    if inner.strip():
+                        seg_subs.append(inner.strip())
+                    continue
+                i += 1
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "(":
+            inner, i = _scan_dollar_paren(s, i + 2)
+            if inner.strip():
+                seg_subs.append(inner.strip())
+            continue
+        if ch == "`":
+            inner, i = _scan_backticks(s, i + 1)
+            if inner.strip():
+                seg_subs.append(inner.strip())
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return s[start_idx:i], i + 1
+        i += 1
+    return s[start_idx:], n
 
-    segments: list[list[str]] = []
-    cur: list[str] = []
-    sep_chars = {";", "&", "|", "\n"}
-    for tok in raw_tokens:
-        if tok and set(tok) <= sep_chars:
-            if cur:
-                segments.append(cur)
-                cur = []
-        else:
-            cur.append(tok)
-    if cur:
-        segments.append(cur)
-    return segments
+
+def _read_shell_word(
+    s: str,
+    start_idx: int,
+    seg_subs: list[str],
+    *,
+    allow_leading_proc_sub: bool = False,
+) -> tuple[str, bool, bool, int]:
+    """
+    Reads one POSIX shell word starting at start_idx.
+    Returns (word_value, has_word, pure_unquoted_digits, next_idx).
+    """
+    n = len(s)
+    i = start_idx
+    buf: list[str] = []
+    has_word = False
+    pure_digits = True
+
+    while i < n:
+        ch = s[i]
+        if ch in (" ", "\t", "\r", "\n", ";", "|", "(", ")", "&"):
+            break
+        if ch in ("<", ">"):
+            if (allow_leading_proc_sub or has_word) and i + 1 < n and s[i + 1] == "(":
+                pure_digits = False
+                has_word = True
+                inner, i = _scan_dollar_paren(s, i + 2)
+                buf.append(f"{ch}({inner})")
+                if inner.strip():
+                    seg_subs.append(inner.strip())
+                continue
+            break
+        if ch == "#" and not has_word:
+            while i < n and s[i] != "\n":
+                i += 1
+            break
+        if ch == "\\":
+            pure_digits = False
+            has_word = True
+            if i + 1 < n:
+                buf.append(s[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "'":
+            pure_digits = False
+            has_word = True
+            i += 1
+            while i < n and s[i] != "'":
+                buf.append(s[i])
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        if ch == '"':
+            pure_digits = False
+            has_word = True
+            i += 1
+            while i < n:
+                c2 = s[i]
+                if c2 == "\\":
+                    if i + 1 < n:
+                        if s[i + 1] in ('"', "\\", "$", "`"):
+                            buf.append(s[i + 1])
+                        else:
+                            buf.append("\\")
+                            buf.append(s[i + 1])
+                        i += 2
+                    else:
+                        buf.append("\\")
+                        i += 1
+                    continue
+                if c2 == '"':
+                    i += 1
+                    break
+                if c2 == "$" and i + 1 < n and s[i + 1] == "(":
+                    inner, i = _scan_dollar_paren(s, i + 2)
+                    buf.append(f"$({inner})")
+                    if inner.strip():
+                        seg_subs.append(inner.strip())
+                    continue
+                if c2 == "$" and i + 1 < n and s[i + 1] == "{":
+                    inner, i = _scan_braced_param(s, i + 2, seg_subs)
+                    buf.append("${" + inner + "}")
+                    continue
+                if c2 == "`":
+                    inner, i = _scan_backticks(s, i + 1)
+                    buf.append(f"`{inner}`")
+                    if inner.strip():
+                        seg_subs.append(inner.strip())
+                    continue
+                buf.append(c2)
+                i += 1
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "(":
+            pure_digits = False
+            has_word = True
+            inner, i = _scan_dollar_paren(s, i + 2)
+            buf.append(f"$({inner})")
+            if inner.strip():
+                seg_subs.append(inner.strip())
+            continue
+        if ch == "$" and i + 1 < n and s[i + 1] == "{":
+            pure_digits = False
+            has_word = True
+            inner, i = _scan_braced_param(s, i + 2, seg_subs)
+            buf.append("${" + inner + "}")
+            continue
+        if ch == "`":
+            pure_digits = False
+            has_word = True
+            inner, i = _scan_backticks(s, i + 1)
+            buf.append(f"`{inner}`")
+            if inner.strip():
+                seg_subs.append(inner.strip())
+            continue
+        if not ch.isdigit():
+            pure_digits = False
+        has_word = True
+        buf.append(ch)
+        i += 1
+
+    return "".join(buf), has_word, (has_word and pure_digits), i
+
+
+def _strip_brace_group_tokens(tokens: list[str]) -> list[str]:
+    """Strips standalone leading '{' and trailing '}' POSIX shell brace-group tokens."""
+    if not tokens:
+        return []
+    start = 0
+    end = len(tokens)
+    while start < end and tokens[start] == "{":
+        start += 1
+    while end > start and tokens[end - 1] == "}":
+        end -= 1
+    return tokens[start:end]
+
+
+def _parse_shell_segments_scoped(
+    cmd: str,
+) -> list[tuple[list[str], tuple[int, ...], list[str], list[str], list[str]]]:
+    """
+    Splits a POSIX shell command across ; && || | & ( ) and unquoted newlines while:
+    - Isolating (...) subshells via unique scope_path tuples so subshell cd never leaks outward
+    - Stripping leading '{' and trailing '}' brace-group tokens
+    - Collecting per-segment $(...) / `...` / <(...) substitutions in exact temporal order
+    - Collecting ONLY real unquoted redirection targets (never '>' inside quoted strings!)
+    Returns [(tokens, scope_path, seg_subs, redir_in, redir_out), ...].
+    """
+    s = _collapse_line_continuations(cmd)
+    if not s:
+        return []
+    n = len(s)
+    i = 0
+    scope_stack: list[int] = [0]
+    next_scope_id = 1
+
+    out: list[tuple[list[str], tuple[int, ...], list[str], list[str], list[str]]] = []
+    cur_tokens: list[str] = []
+    cur_subs: list[str] = []
+    cur_rin: list[str] = []
+    cur_rout: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur_tokens, cur_subs, cur_rin, cur_rout
+        cleaned_toks = _strip_brace_group_tokens(cur_tokens)
+        if cleaned_toks or cur_subs or cur_rin or cur_rout:
+            out.append((cleaned_toks, tuple(scope_stack), cur_subs, cur_rin, cur_rout))
+        cur_tokens = []
+        cur_subs = []
+        cur_rin = []
+        cur_rout = []
+
+    def _read_redir_target(pos: int) -> tuple[str, int]:
+        while pos < n and s[pos] in (" ", "\t", "\r"):
+            pos += 1
+        word, _hw, _pd, nxt = _read_shell_word(s, pos, cur_subs, allow_leading_proc_sub=True)
+        return word, nxt
+
+    while i < n:
+        ch = s[i]
+        if ch in (" ", "\t", "\r"):
+            i += 1
+            continue
+        if ch == "\n" or ch == ";":
+            _flush()
+            i += 1
+            continue
+        if ch == "|":
+            _flush()
+            i += 2 if (i + 1 < n and s[i + 1] == "|") else 1
+            continue
+        if ch == "&":
+            if i + 1 < n and s[i + 1] == "&":
+                _flush()
+                i += 2
+                continue
+            if i + 1 < n and s[i + 1] == ">":
+                # &> or &>> combined stdout+stderr output redirect
+                op_len = 3 if (i + 2 < n and s[i + 2] == ">") else 2
+                tgt, i = _read_redir_target(i + op_len)
+                if tgt and tgt != "/dev/null":
+                    cur_rout.append(tgt)
+                continue
+            _flush()
+            i += 1
+            continue
+        if ch == "(":
+            _flush()
+            scope_stack.append(next_scope_id)
+            next_scope_id += 1
+            i += 1
+            continue
+        if ch == ")":
+            _flush()
+            if len(scope_stack) > 1:
+                scope_stack.pop()
+            i += 1
+            continue
+        if ch == ">":
+            if i + 1 < n and s[i + 1] == "(":
+                inner, i = _scan_dollar_paren(s, i + 2)
+                cur_tokens.append(f">({inner})")
+                if inner.strip():
+                    cur_subs.append(inner.strip())
+                continue
+            if i + 1 < n and s[i + 1] == "&":
+                tgt, i = _read_redir_target(i + 2)
+                if tgt and tgt != "-" and not tgt.isdigit() and tgt != "/dev/null":
+                    cur_rout.append(tgt)
+                continue
+            op_len = 2 if (i + 1 < n and s[i + 1] in (">", "|")) else 1
+            tgt, i = _read_redir_target(i + op_len)
+            if tgt and tgt != "/dev/null":
+                cur_rout.append(tgt)
+            continue
+        if ch == "<":
+            if i + 1 < n and s[i + 1] == "(":
+                inner, i = _scan_dollar_paren(s, i + 2)
+                cur_tokens.append(f"<({inner})")
+                if inner.strip():
+                    cur_subs.append(inner.strip())
+                continue
+            if i + 2 < n and s[i + 1] == "<" and s[i + 2] == "<":
+                _, i = _read_redir_target(i + 3)
+                continue
+            if i + 1 < n and s[i + 1] == "<":
+                op_len = 3 if (i + 2 < n and s[i + 2] == "-") else 2
+                _, i = _read_redir_target(i + op_len)
+                continue
+            if i + 1 < n and s[i + 1] == "&":
+                _, i = _read_redir_target(i + 2)
+                continue
+            if i + 1 < n and s[i + 1] == ">":
+                tgt, i = _read_redir_target(i + 2)
+                if tgt and tgt != "/dev/null":
+                    cur_rin.append(tgt)
+                    cur_rout.append(tgt)
+                continue
+            tgt, i = _read_redir_target(i + 1)
+            if tgt and tgt != "/dev/null":
+                cur_rin.append(tgt)
+            continue
+
+        word, has_w, pure_digits, next_i = _read_shell_word(s, i, cur_subs)
+        if next_i == i:
+            i += 1
+            continue
+        if pure_digits and next_i < n and s[next_i] in ("<", ">") and not (next_i + 1 < n and s[next_i + 1] == "("):
+            # Unquoted IO_NUMBER file-descriptor prefix (e.g. 2>&1, 2>/dev/null, 1>out.log)
+            i = next_i
+            continue
+        if has_w:
+            cur_tokens.append(word)
+        i = next_i
+
+    _flush()
+    return out
+
+
+def _iter_shell_segments_scoped(
+    cmd: str,
+    base_cwd: str = "",
+) -> list[tuple[list[str], str, list[str], list[str], list[str]]]:
+    """
+    Evaluates _parse_shell_segments_scoped(cmd) with subshell-isolated cwd tracking.
+    Returns [(tokens, seg_cwd_before_segment, seg_subs, redir_in, redir_out), ...].
+    """
+    cwd_by_scope: dict[tuple[int, ...], str] = {(0,): str(base_cwd or "").strip()}
+    evaluated: list[tuple[list[str], str, list[str], list[str], list[str]]] = []
+
+    for raw_seg, scope_path, seg_subs, redir_in, redir_out in _parse_shell_segments_scoped(cmd):
+        if scope_path not in cwd_by_scope:
+            p_cwd = cwd_by_scope[(0,)]
+            for k in range(len(scope_path) - 1, 0, -1):
+                pfx = scope_path[:k]
+                if pfx in cwd_by_scope:
+                    p_cwd = cwd_by_scope[pfx]
+                    break
+            cwd_by_scope[scope_path] = p_cwd
+
+        seg_cwd = cwd_by_scope[scope_path]
+        evaluated.append((raw_seg, seg_cwd, seg_subs, redir_in, redir_out))
+
+        if raw_seg:
+            rv = os.path.basename(raw_seg[0].replace("\\", "/")).lower()
+            if rv in ("cd", "pushd") and len(raw_seg) >= 2:
+                cwd_by_scope[scope_path] = _resolve_dir_token(raw_seg[1], seg_cwd)
+
+    return evaluated
+
+
+def _split_shell_segments(cmd: str) -> list[list[str]]:
+    """
+    Splits a shell command into per-invocation token lists across ; && || | & ( )
+    and unquoted newlines, stripping leading/trailing '{' and '}' brace-group tokens.
+    """
+    return [toks for toks, _scope, _subs, _rin, _rout in _parse_shell_segments_scoped(cmd) if toks]
 
 
 
@@ -1948,26 +2482,43 @@ def _resolve_target_token(raw_t: str, eff_cwd: str) -> str | None:
 
 
 
-def _extract_extended_prod_targets(cmd: str, cmd_cwd: str, ws_path: str = "") -> list[str]:
-    targets = _extract_shell_write_targets(cmd, cmd_cwd, ws_path=ws_path)
-    eff_cwd = _resolve_effective_cwd(cmd, cmd_cwd or ws_path)
-    for m in re.finditer(r"(?:^|\s)(?:[0-2]|&)?>{1,2}\s*(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", cmd):
-        res = _resolve_target_token(m.group(1), eff_cwd)
-        if res:
-            targets.append(res)
+def _extract_extended_prod_targets(cmd: str, cmd_cwd: str, ws_path: str = "", _depth: int = 0) -> list[str]:
+    """
+    Extracts all file write/mutation targets from unquoted shell redirects and mutator verbs,
+    recursively inspecting $(...) / `...` / bash -c with subshell-isolated cur_cwd.
+    NEVER matches '>' inside quoted string arguments (e.g. git commit -m "rate > 95%").
+    """
+    if not cmd or _depth > 4:
+        return []
+    targets = _extract_shell_write_targets(cmd, cmd_cwd, ws_path=ws_path) if _depth == 0 else []
 
     all_arg_mutators = {"rm", "rmdir", "tee", "touch", "mkdir", "chmod", "chown", "truncate"}
     dest_only_mutators = {"mv", "cp", "ln", "install", "rsync"}
-    cur_cwd = cmd_cwd or ws_path
+    start_cwd = cmd_cwd or ws_path
 
-    for seg in _split_shell_segments(cmd):
+    for raw_seg, cur_cwd, seg_subs, _redir_in, redir_out in _iter_shell_segments_scoped(cmd, start_cwd):
+        for sub_cmd in seg_subs:
+            targets.extend(_extract_extended_prod_targets(sub_cmd, cur_cwd, ws_path=ws_path, _depth=_depth + 1))
+
+        for rt in redir_out:
+            if rt and not rt.startswith("&"):
+                res = _resolve_target_token(rt, cur_cwd)
+                if res:
+                    targets.append(res)
+
+        if not raw_seg:
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
         verb = os.path.basename(seg[0]).lower()
-        if verb == "cd" and len(seg) >= 2:
-            next_cwd = _resolve_target_token(seg[1], cur_cwd)
-            if next_cwd:
-                cur_cwd = next_cwd
+        if verb in ("cd", "pushd"):
+            continue
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    targets.extend(_extract_extended_prod_targets(seg[1:][i + 1], cur_cwd, ws_path=ws_path, _depth=_depth + 1))
+                    break
             continue
         if verb in all_arg_mutators:
             for tok in seg[1:]:
@@ -2059,7 +2610,8 @@ def _check_prod_paths_command(
     if _is_strictly_readonly_for_prod(cmd):
         return None
 
-    eff_cwd = _resolve_effective_cwd(cmd, cmd_cwd or ws_path)
+    start_cwd = cmd_cwd or ws_path
+    eff_cwd = _resolve_effective_cwd(cmd, start_cwd)
 
     for target_p in _extract_extended_prod_targets(cmd, cmd_cwd, ws_path=ws_path):
         if _is_under_dir(target_p, artifact_dir) or _is_under_dir(target_p, own_brain):
@@ -2074,50 +2626,40 @@ def _check_prod_paths_command(
         "commit", "push", "merge", "rebase", "checkout", "restore", "reset",
         "clean", "stash", "switch", "pull", "cherry-pick", "apply", "am", "rm", "mv", "add", "tag",
     }
-    try:
-        cmd_tokens = shlex.split(cmd)
-    except ValueError:
-        cmd_tokens = cmd.split()
-    for idx, tok in enumerate(cmd_tokens):
-        if os.path.basename(tok).lower() == "git":
-            git_c_dir = ""
-            subcmd = ""
-            branch_mut = False
-            j = idx + 1
-            while j < len(cmd_tokens):
-                gt = cmd_tokens[j]
-                if gt in (";", "&&", "||", "|"):
-                    break
-                if gt == "-C" and j + 1 < len(cmd_tokens):
-                    git_c_dir = cmd_tokens[j + 1]
-                    j += 2
-                    continue
-                if gt.startswith("-") and not subcmd:
-                    j += 1
-                    continue
-                if not subcmd:
-                    subcmd = gt.lower()
-                elif subcmd == "branch" and gt in ("-d", "-D", "-m", "-M"):
-                    branch_mut = True
-                j += 1
+    all_seg_cwds: list[str] = [eff_cwd] if eff_cwd else []
+    cmd_tokens: list[str] = []
+    for raw_seg, seg_cwd, _subs, _rin, _rout in _iter_shell_segments_scoped(cmd, start_cwd):
+        if seg_cwd:
+            all_seg_cwds.append(seg_cwd)
+        cmd_tokens.extend(raw_seg)
+        seg = _strip_wrapper_tokens(raw_seg)
+        if seg and _normalize_cli_binary_name(seg[0]) == "git":
+            subcmd, sub_args, git_dir = _extract_git_subcommand_and_args(seg, seg_cwd)
+            branch_mut = subcmd == "branch" and any(gt in ("-d", "-D", "-m", "-M") for gt in sub_args)
             if subcmd in mutative_git_ops or branch_mut:
-                repo_target = git_c_dir or eff_cwd
+                repo_target = git_dir or seg_cwd or eff_cwd
                 if repo_target:
                     pm = reg_lib.is_path_under_prod(repo_target, prod_paths, workspace_root=cmd_cwd)
                     if pm:
                         return {"decision": "deny", "reason": _prod_deny_reason("git", pm, dev_path, reg_lib)}
 
-    if DEPLOY_CMD_RX.search(QUOTED_STRINGS_RX.sub(" ", cmd)) or (detect_deploy_command(cmd) or {}).get("is_cloud_deploy"):
-        if eff_cwd:
-            pm = reg_lib.is_path_under_prod(eff_cwd, prod_paths, workspace_root=cmd_cwd)
-            if pm:
-                return {"decision": "deny", "reason": _prod_deny_reason("deploy", pm, dev_path, reg_lib)}
+    deploy_hits = detect_all_deploy_commands(cmd, cwd=start_cwd, prod_paths=prod_paths)
+    if DEPLOY_CMD_RX.search(QUOTED_STRINGS_RX.sub(" ", cmd)) or any(d.get("is_cloud_deploy") for d in deploy_hits):
+        for cand_d in [*(str(d.get("effective_dir") or "") for d in deploy_hits), *all_seg_cwds]:
+            if cand_d:
+                pm = reg_lib.is_path_under_prod(cand_d, prod_paths, workspace_root=cmd_cwd)
+                if pm:
+                    return {"decision": "deny", "reason": _prod_deny_reason("deploy", pm, dev_path, reg_lib)}
 
-    if INLINE_SCRIPT_EXEC_RX.search(cmd):
-        if eff_cwd:
-            pm = reg_lib.is_path_under_prod(eff_cwd, prod_paths, workspace_root=cmd_cwd)
-            if pm:
-                return {"decision": "deny", "reason": _prod_deny_reason("inline script", pm, dev_path, reg_lib)}
+    has_inline = bool(INLINE_SCRIPT_EXEC_RX.search(cmd)) or any(
+        INLINE_SCRIPT_EXEC_RX.search(sub) for sub in extract_command_substitutions(cmd)
+    )
+    if has_inline:
+        for cand_d in all_seg_cwds:
+            if cand_d:
+                pm = reg_lib.is_path_under_prod(cand_d, prod_paths, workspace_root=cmd_cwd)
+                if pm:
+                    return {"decision": "deny", "reason": _prod_deny_reason("inline script", pm, dev_path, reg_lib)}
         norm_prods = [reg_lib.normalize_path(p, base_dir=cmd_cwd) for p in prod_paths if str(p or "").strip()]
         for np in norm_prods:
             if np and (np in cmd or (os.path.basename(np) and f"/{os.path.basename(np)}" in cmd)):
@@ -2154,30 +2696,59 @@ def _scan_write_payload_for_secrets(args: dict) -> str | None:
 
 
 
-def _extract_shell_secret_read_targets(cmd: str, cwd: str, ws_path: str, reg_lib) -> list[str]:
-    """Detects shell read commands or file arguments pointing at .env*, keys, or credentials JSON."""
-    if _is_safe_internal_script_cmd(cmd, cwd=cwd):
+def _extract_shell_secret_read_targets(cmd: str, cwd: str, ws_path: str, reg_lib, _depth: int = 0) -> list[str]:
+    """
+    Detects shell read commands, redirects, or command substitutions ($(...), `...`, <(...), bash -c)
+    pointing at .env*, private keys, or credentials JSON.
+    """
+    if not cmd or _depth > 4:
+        return []
+    if _depth == 0 and _is_safe_internal_script_cmd(cmd, cwd=cwd):
         return []
     hits: list[str] = []
-    eff_cwd = cwd or ws_path
-    for seg in _split_shell_segments(cmd):
+    start_cwd = cwd or ws_path
+
+    def _check_candidate(raw_cand: str, base_d: str) -> None:
+        cand = raw_cand.strip().strip("'\"")
+        if not cand or cand.startswith("$"):
+            return
+        blocked, _ = reg_lib.is_secret_file_path(cand, base_d or ws_path or None)
+        if blocked:
+            hits.append(cand)
+
+    for raw_seg, eff_cwd, seg_subs, redir_in, redir_out in _iter_shell_segments_scoped(cmd, start_cwd):
+        for sub_cmd in seg_subs:
+            hits.extend(_extract_shell_secret_read_targets(sub_cmd, eff_cwd, ws_path, reg_lib, _depth=_depth + 1))
+        for rt in (*redir_in, *redir_out):
+            _check_candidate(rt, eff_cwd)
+        if not raw_seg:
+            continue
+        seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
-        verb = os.path.basename(seg[0]).lower()
-        if verb == "cd" and len(seg) >= 2:
-            nxt = _resolve_target_token(seg[1], eff_cwd)
-            if nxt:
-                eff_cwd = nxt
+        verb = _normalize_cli_binary_name(seg[0])
+        if verb in ("cd", "pushd"):
             continue
+        if verb in ("bash", "sh", "zsh") and not _is_shell_syntax_check(verb, seg[1:]):
+            for i, tok in enumerate(seg[1:]):
+                if tok == "-c" and i + 1 < len(seg[1:]):
+                    hits.extend(_extract_shell_secret_read_targets(seg[1:][i + 1], eff_cwd, ws_path, reg_lib, _depth=_depth + 1))
+                    break
         for tok in seg[1:]:
-            if tok.startswith("-") or tok.startswith("$"):
+            if tok.startswith("$"):
                 continue
-            cand = tok.strip().strip("'\"")
-            if not cand:
+            if "=" in tok and (tok.startswith("--") or not tok.startswith("-")):
+                _check_candidate(tok.split("=", 1)[1], eff_cwd)
                 continue
-            blocked, _ = reg_lib.is_secret_file_path(cand, eff_cwd or ws_path or None)
-            if blocked:
-                hits.append(cand)
+            if tok.startswith("-"):
+                continue
+            _check_candidate(tok, eff_cwd)
+
+    if _depth == 0:
+        for sub_cmd in extract_command_substitutions(cmd):
+            for extra_hit in _extract_shell_secret_read_targets(sub_cmd, start_cwd, ws_path, reg_lib, _depth=1):
+                if extra_hit not in hits:
+                    hits.append(extra_hit)
     return hits
 
 
@@ -2268,7 +2839,7 @@ def should_preserve_integration_verified(
             (artifact_dir and _is_under_dir(wt, artifact_dir))
             or (own_brain and _is_under_dir(wt, own_brain))
             or (runtime_dir and _is_under_dir(wt, runtime_dir))
-            or _is_safe_temp_target(wt)
+            or (not (cwd and _is_under_dir(wt, cwd)) and _is_safe_temp_target(wt))
         ):
             continue
         return False
@@ -2320,20 +2891,31 @@ def should_preserve_integration_verified(
 
 def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[str], artifact_dir: str, own_brain: str, handover_path: str) -> bool:
     """Returns False (escalating to native 'force_ask') only on genuinely indirect/grey child shell commands."""
-    no_single_quotes = re.sub(r"'[^']*'", " ", cmd)
+    no_single_quotes, quotes_balanced = _strip_single_quoted_literals(cmd)
+    if not quotes_balanced:
+        return False
+    if "`" in no_single_quotes or "<(" in no_single_quotes or ">(" in no_single_quotes:
+        return False
+
+    subs = extract_command_substitutions(cmd)
+    if subs:
+        if any(not re.fullmatch(r"id\s+-u", s.strip()) for s in subs):
+            return False
     # Allow harmless $(id -u) ONLY inside gui/$(id -u)/<service> for local macOS LaunchAgent kickstart
-    sanitized_for_subshell = re.sub(r"gui/\$\(id\s+-u\)/[A-Za-z0-9_.-]+", "gui/UID/svc", no_single_quotes)
-    if "`" in sanitized_for_subshell or "$(" in sanitized_for_subshell:
+    sanitized_for_subshell = re.sub(r"gui/\$\(id\s+-u\)/([A-Za-z0-9_.-]+)", r"gui/UID/\1", no_single_quotes)
+    if "$(" in sanitized_for_subshell:
         return False
     if INLINE_SCRIPT_EXEC_RX.search(cmd) or GREY_CHILD_CMD_RX.search(_strip_quoted_args(cmd)):
         return False
 
-    segments = _split_shell_segments(HARMLESS_FD_REDIRECT_RX.sub(" ", sanitized_for_subshell))
-    for raw_seg in segments:
+    scoped_segments = _iter_shell_segments_scoped(HARMLESS_FD_REDIRECT_RX.sub(" ", sanitized_for_subshell), cwd or ws_path)
+    for raw_seg, _seg_cwd, _seg_subs, _rin, _rout in scoped_segments:
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
             continue
         v = _normalize_cli_binary_name(seg[0])
+        if any("gui/UID/" in t for t in seg) and v != "launchctl":
+            return False
         if v == "docker" and not _is_safe_local_docker_segment(seg):
             return False
         if v == "launchctl" and not _is_safe_local_launchctl_segment(seg):
@@ -2344,18 +2926,17 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
 
     # If owned_paths is set, verify direct script invocations (python/node/sh <script>) stay in allowed scopes
     if owned:
-        cur_cwd = cwd or ws_path
         home_gemini_cfg = os.path.realpath(os.path.expanduser("~/.gemini/config"))
         script_runners = {"python", "python3", "node", "bash", "sh", "zsh"}
         safe_check_scripts = {"update_status_bar.py", "pre_deploy_check.py", "reality_census_local.py", "security_audit.py", "god_mode.py"}
-        for seg in segments:
+        for raw_seg, cur_cwd, _seg_subs, _rin, _rout in scoped_segments:
+            if not raw_seg:
+                continue
+            seg = _strip_wrapper_tokens(raw_seg)
             if not seg:
                 continue
             verb = os.path.basename(seg[0]).lower()
-            if verb in ("cd", "pushd") and len(seg) >= 2:
-                nxt = _resolve_target_token(seg[1], cur_cwd)
-                if nxt:
-                    cur_cwd = nxt
+            if verb in ("cd", "pushd"):
                 continue
             if _is_shell_syntax_check(verb, seg[1:]):
                 continue

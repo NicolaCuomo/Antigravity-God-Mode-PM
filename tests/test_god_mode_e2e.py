@@ -1330,11 +1330,31 @@ class GodModeE2ETests(unittest.TestCase):
             })
             self.assertEqual(res["decision"], "allow", f"Expected allow for read-only cmd: {ro_cmd}")
 
-        # Sanctioned `god_mode.py promote --apply` allowed ONLY from Orchestrator, denied from child
+        # Sanctioned `god_mode.py promote --apply` denied from child, gated on coding child completion + verify-integration for Orchestrator
         promote_cmd = (
             f"python3 {SCRIPTS_DIR / 'god_mode.py'} promote "
             f"--source {dev_dir} --target {prod_dir} --version v1.2.0 --apply"
         )
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": child_id,
+                "cwd": str(dev_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": promote_cmd}},
+            })["decision"],
+            "deny",
+        )
+        res_open_child = god_mode_hook.handle_pre_tool_use({
+            "conversationId": orch_id,
+            "cwd": str(dev_dir),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": promote_cmd}},
+        })
+        self.assertEqual(res_open_child["decision"], "deny")
+        self.assertIn("coding child chats are still open", res_open_child["reason"])
+
+        reg["nodes"][child_id]["status"] = "DONE"
+        reg["trees"][orch_id]["integration_verified_at"] = reg_lib.now_iso()
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
         self.assertEqual(
             god_mode_hook.handle_pre_tool_use({
                 "conversationId": orch_id,
