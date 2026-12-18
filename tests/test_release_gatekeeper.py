@@ -1131,12 +1131,20 @@ class ReleaseGatekeeperTestSuite(unittest.TestCase):
                 blanket_grp,
             )
 
-        # (python3 -c "...") in child chat -> force_ask, in Director -> deny
+        # Read-only (python3 -c "...") in child chat -> allow; mutating python3 -c -> force_ask; Director -> deny
         self.assertEqual(
             god_mode_hook.handle_pre_tool_use({
                 "conversationId": "child-f1-1",
                 "cwd": str(repo_b),
                 "toolCall": {"name": "run_command", "args": {"CommandLine": '(python3 -c "print(123)")'}},
+            })["decision"],
+            "allow",
+        )
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": "child-f1-1",
+                "cwd": str(repo_b),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": '(python3 -c "open(\'x.txt\', \'w\').write(\'1\')")'}},
             })["decision"],
             "force_ask",
         )

@@ -444,23 +444,47 @@ class GodModeV14TestSuite(unittest.TestCase):
         }
         reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
 
-        # allow: strictly read-only & write inside owned_paths
-        for safe_cmd in ("git status", "ls -la", "echo hi > frontend/src/note.txt"):
+        # allow: strictly read-only (including AST-verified read-only python3 -c) & write inside owned_paths
+        for safe_cmd in (
+            "git status",
+            "ls -la",
+            "echo hi > frontend/src/note.txt",
+            "python3 -c 'print(1)'",
+            "python3 -c 'from pathlib import Path; print(Path(\"README.md\").read_text().replace(\"a\", \"b\"))'",
+            'python3 -c \'import json\nwith open("/tmp/steps/267/output.txt") as f:\n    raw = json.load(f)\nprint(len(raw["text"]))\n\'',
+        ):
             res = god_mode_hook.handle_pre_tool_use({
                 "conversationId": "child-3",
                 "cwd": str(self.workspace),
                 "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
             })
-            self.assertEqual(res["decision"], "allow", f"Expected allow for: {safe_cmd}")
+            self.assertEqual(res["decision"], "allow", f"Expected allow for: {safe_cmd} -> {res}")
 
-        # force_ask: indirect/ambiguous shell commands
-        for grey_cmd in ("python3 -c 'print(1)'", "npm install lodash", "curl https://example.test", "echo $(pwd) > frontend/src/out.txt"):
+        # force_ask: indirect/ambiguous or mutating inline shell commands
+        for grey_cmd in (
+            "python3 -c \"open('frontend/src/x.txt', 'w').write('x')\"",
+            "python3 -c \"from pathlib import Path; Path('frontend/src/x.txt').write_text('x')\"",
+            "python3 -c \"from pathlib import Path; Path('frontend/src/a.txt').replace('b.txt')\"",
+            "python3 -c \"import subprocess; subprocess.run(['ls'])\"",
+            "python3 -c \"import os; os.remove('x.txt')\"",
+            "npm install lodash",
+            "curl https://example.test",
+            "echo $(pwd) > frontend/src/out.txt",
+        ):
             res = god_mode_hook.handle_pre_tool_use({
                 "conversationId": "child-3",
                 "cwd": str(self.workspace),
                 "toolCall": {"name": "run_command", "args": {"CommandLine": grey_cmd}},
             })
-            self.assertEqual(res["decision"], "force_ask", f"Expected force_ask for: {grey_cmd}")
+            self.assertEqual(res["decision"], "force_ask", f"Expected force_ask for: {grey_cmd} -> {res}")
+
+        # deny: secret read inside inline python
+        res_py_sec = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-3",
+            "cwd": str(self.workspace),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c \"print(open('.env').read())\""}},
+        })
+        self.assertEqual(res_py_sec["decision"], "deny", res_py_sec)
 
         # deny: git commit / prod_path target
         res_commit = god_mode_hook.handle_pre_tool_use({

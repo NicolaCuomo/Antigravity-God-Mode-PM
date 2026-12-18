@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shell parsing, prod_paths perimeter, secret read/write detection, and safe command classifiers."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -2661,7 +2662,7 @@ def _check_prod_paths_command(
     has_inline = bool(INLINE_SCRIPT_EXEC_RX.search(cmd)) or any(
         INLINE_SCRIPT_EXEC_RX.search(sub) for sub in extract_command_substitutions(cmd)
     )
-    if has_inline:
+    if has_inline and _has_unverified_inline_exec(cmd, cmd_cwd, ws_path, reg_lib=reg_lib):
         for cand_d in all_seg_cwds:
             if cand_d:
                 pm = reg_lib.is_path_under_prod(cand_d, prod_paths, workspace_root=cmd_cwd)
@@ -2741,6 +2742,11 @@ def _extract_shell_secret_read_targets(cmd: str, cwd: str, ws_path: str, reg_lib
                 if tok == "-c" and i + 1 < len(seg[1:]):
                     hits.extend(_extract_shell_secret_read_targets(seg[1:][i + 1], eff_cwd, ws_path, reg_lib, _depth=_depth + 1))
                     break
+        py_inline = _extract_inline_python_code_from_seg(seg)
+        if py_inline is not None:
+            for s_hit in _extract_inline_python_secret_targets(py_inline, eff_cwd or ws_path, reg_lib):
+                if s_hit not in hits:
+                    hits.append(s_hit)
         for tok in seg[1:]:
             if tok.startswith("$"):
                 continue
@@ -2896,8 +2902,223 @@ def should_preserve_integration_verified(
     return True
 
 
+_FORBIDDEN_INLINE_PY_IMPORTS = frozenset({
+    "subprocess", "shutil", "socket", "requests", "httpx", "aiohttp", "ftplib",
+    "smtplib", "poplib", "imaplib", "telnetlib", "paramiko", "pty", "ctypes",
+    "cffi", "importlib", "sqlite3", "tempfile", "webbrowser", "multiprocessing",
+    "concurrent", "fileinput", "pickle", "marshal", "shelve", "dbm", "logging",
+    "dotenv", "http", "urllib",
+})
+_FORBIDDEN_INLINE_PY_NAMES = frozenset({
+    "exec", "eval", "compile", "__import__", "breakpoint", "input",
+    "globals", "locals", "vars", "getattr", "setattr", "delattr",
+})
+_FORBIDDEN_INLINE_PY_ATTRS = frozenset({
+    "write", "writelines", "write_text", "write_bytes", "unlink", "rmdir",
+    "mkdir", "makedirs", "removedirs", "touch", "rename", "renames",
+    "chmod", "chown", "lchown", "lchmod", "symlink", "symlink_to",
+    "hardlink_to", "link", "truncate", "ftruncate", "utime", "system",
+    "popen", "popen2", "popen3", "popen4", "spawn", "spawnl", "spawnle",
+    "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp",
+    "execvpe", "fork", "forkpty", "kill", "killpg", "putenv", "unsetenv",
+    "environ", "environb", "getenv", "getenvb", "dump", "to_csv", "to_json",
+    "to_excel", "to_parquet", "to_pickle", "to_sql", "to_feather", "to_hdf",
+    "to_stata", "save", "savefig", "imsave", "imwrite", "rmtree", "copyfile",
+    "copytree", "copymode", "copystat", "copy2", "move", "make_archive",
+    "unpack_archive", "extract", "extractall", "execute", "executemany",
+    "executescript", "commit", "rollback", "urlopen", "urlretrieve",
+    "sendall", "sendto", "connect", "bind", "listen", "inplace", "add_file",
+    "writestr",
+})
+_FORBIDDEN_INLINE_PY_OS_ATTRS = frozenset({"remove", "replace"})
+_READONLY_OPEN_MODES = frozenset({"r", "rb", "rt", "rU", "br", "tr", "Ur"})
+
+
+def _extract_inline_python_code_from_seg(seg: list[str]) -> str | None:
+    """Returns inline Python code from `python[3] -c <code>` segments, else None."""
+    if not seg:
+        return None
+    verb = _normalize_cli_binary_name(seg[0])
+    if verb not in ("python", "python3") and not verb.startswith("python3."):
+        return None
+    i = 1
+    while i < len(seg):
+        tok = seg[i]
+        if tok == "-m":
+            return None
+        if tok in ("-W", "-X"):
+            i += 2
+            continue
+        if tok == "-c":
+            return seg[i + 1] if i + 1 < len(seg) else ""
+        if tok.startswith("-c") and len(tok) > 2:
+            return tok[2:]
+        if not tok.startswith("-"):
+            return None
+        i += 1
+    return None
+
+
+def _is_pathlike_python_str(val: str) -> bool:
+    s = val.strip()
+    if not s or "\n" in s or "\r" in s or len(s) > 512:
+        return False
+    low = s.lower()
+    return (
+        "/" in s
+        or "\\" in s
+        or low == ".env"
+        or low.startswith(".env.")
+        or low.endswith((".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".json", ".yaml", ".yml"))
+        or low in ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc")
+    )
+
+
+def _extract_inline_python_secret_targets(code: str, base_dir: str, reg_lib) -> list[str]:
+    """Extracts secret file paths referenced by string literals inside inline Python."""
+    if not code or not code.strip():
+        return []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _is_pathlike_python_str(node.value):
+            blocked, _ = reg_lib.is_secret_file_path(node.value, base_dir or None)
+            if blocked and node.value not in hits:
+                hits.append(node.value)
+    return hits
+
+
+def _is_readonly_open_call(node: ast.Call) -> bool:
+    """Returns True only when open()/Path.open() is statically proven read-only."""
+    for kw in node.keywords:
+        if kw.arg == "opener":
+            return False
+        if kw.arg == "mode":
+            if not (isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)):
+                return False
+            if kw.value.value not in _READONLY_OPEN_MODES:
+                return False
+    if isinstance(node.func, ast.Name) and node.func.id == "open":
+        if len(node.args) >= 7:
+            return False
+        if len(node.args) >= 2:
+            m = node.args[1]
+            if not (isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value in _READONLY_OPEN_MODES):
+                return False
+        return True
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "open":
+        is_io_like = isinstance(node.func.value, ast.Name) and node.func.value.id in ("io", "codecs")
+        mode_idx = 1 if is_io_like else 0
+        if len(node.args) > mode_idx:
+            m = node.args[mode_idx]
+            if not (isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value in _READONLY_OPEN_MODES):
+                return False
+        return True
+    return True
+
+
+def _is_readonly_inline_python_code(code: str, cwd: str = "", ws_path: str = "", reg_lib=None) -> bool:
+    """Statically proves via Python AST that an inline -c snippet is strictly read-only."""
+    if not code or not code.strip():
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+
+    has_os_or_pathlib = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".", 1)[0]
+                if alias.name == "urllib.parse":
+                    continue
+                if root_mod in _FORBIDDEN_INLINE_PY_IMPORTS or alias.name in _FORBIDDEN_INLINE_PY_IMPORTS:
+                    return False
+                if root_mod in ("os", "pathlib"):
+                    if alias.asname and alias.asname != root_mod:
+                        return False
+                    has_os_or_pathlib = True
+        elif isinstance(node, ast.ImportFrom):
+            mod = str(node.module or "")
+            root_mod = mod.split(".", 1)[0]
+            if mod != "urllib.parse" and (root_mod in _FORBIDDEN_INLINE_PY_IMPORTS or mod in _FORBIDDEN_INLINE_PY_IMPORTS):
+                return False
+            if root_mod in ("os", "pathlib"):
+                has_os_or_pathlib = True
+                for alias in node.names:
+                    if alias.name == "*" or alias.name in _FORBIDDEN_INLINE_PY_ATTRS or alias.name in _FORBIDDEN_INLINE_PY_OS_ATTRS:
+                        return False
+        elif isinstance(node, ast.Name) and node.id in _FORBIDDEN_INLINE_PY_NAMES:
+            return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _FORBIDDEN_INLINE_PY_ATTRS:
+                return False
+            if has_os_or_pathlib and node.attr in _FORBIDDEN_INLINE_PY_OS_ATTRS:
+                if node.attr == "remove" and isinstance(node.value, ast.Name) and node.value.id == "os":
+                    return False
+                if node.attr == "replace" and isinstance(node.value, ast.Name) and node.value.id == "os":
+                    return False
+        elif isinstance(node, ast.Call):
+            if (
+                (isinstance(node.func, ast.Name) and node.func.id == "open")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "open")
+            ) and not _is_readonly_open_call(node):
+                return False
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "replace" and has_os_or_pathlib:
+                # Allow str.replace(old, new[, count]) (2-3 positional args), block 1-arg Path.replace(target)
+                if len(node.args) == 1 and not node.keywords:
+                    return False
+            if isinstance(node.func, ast.Name) and node.func.id == "print":
+                for kw in node.keywords:
+                    if kw.arg == "file":
+                        is_std_stream = (
+                            isinstance(kw.value, ast.Attribute)
+                            and isinstance(kw.value.value, ast.Name)
+                            and kw.value.value.id == "sys"
+                            and kw.value.attr in ("stdout", "stderr")
+                        ) or (isinstance(kw.value, ast.Constant) and kw.value.value is None)
+                        if not is_std_stream:
+                            return False
+        elif reg_lib is not None and isinstance(node, ast.Constant) and isinstance(node.value, str) and _is_pathlike_python_str(node.value):
+            blocked, _ = reg_lib.is_secret_file_path(node.value, cwd or ws_path or None)
+            if blocked:
+                return False
+
+    return True
+
+
+def _has_unverified_inline_exec(cmd: str, cwd: str = "", ws_path: str = "", reg_lib=None) -> bool:
+    """Returns True if cmd contains any inline script invocation that is NOT strictly read-only Python."""
+    for sub in extract_command_substitutions(cmd):
+        if INLINE_SCRIPT_EXEC_RX.search(sub):
+            return True
+    scoped = _iter_shell_segments_scoped(cmd, cwd or ws_path)
+    saw_inline_seg = False
+    for raw_seg, seg_cwd, _subs, _rin, _rout in scoped:
+        seg = _strip_wrapper_tokens(raw_seg)
+        if not seg:
+            continue
+        py_code = _extract_inline_python_code_from_seg(seg)
+        if py_code is not None:
+            saw_inline_seg = True
+            if not _is_readonly_inline_python_code(py_code, seg_cwd or cwd, ws_path, reg_lib=reg_lib):
+                return True
+            continue
+        seg_txt = " ".join(seg)
+        if INLINE_SCRIPT_EXEC_RX.search(seg_txt):
+            return True
+    if not saw_inline_seg and INLINE_SCRIPT_EXEC_RX.search(cmd):
+        return True
+    return False
+
+
 def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[str], artifact_dir: str, own_brain: str, handover_path: str) -> bool:
-    """Returns False (escalating to native 'force_ask') only on genuinely indirect/grey child shell commands."""
+    """Returns False (escalating to native 'force_ask') only on genuinely indirect/grey or mutating child shell commands."""
     no_single_quotes, quotes_balanced = _strip_single_quoted_literals(cmd)
     if not quotes_balanced:
         return False
@@ -2912,7 +3133,9 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
     sanitized_for_subshell = re.sub(r"gui/\$\(id\s+-u\)/([A-Za-z0-9_.-]+)", r"gui/UID/\1", no_single_quotes)
     if "$(" in sanitized_for_subshell:
         return False
-    if INLINE_SCRIPT_EXEC_RX.search(cmd) or GREY_CHILD_CMD_RX.search(_strip_quoted_args(cmd)):
+    if GREY_CHILD_CMD_RX.search(_strip_quoted_args(cmd)):
+        return False
+    if INLINE_SCRIPT_EXEC_RX.search(cmd) and _has_unverified_inline_exec(cmd, cwd, ws_path, reg_lib=_get_reg_lib()):
         return False
 
     scoped_segments = _iter_shell_segments_scoped(HARMLESS_FD_REDIRECT_RX.sub(" ", sanitized_for_subshell), cwd or ws_path)
@@ -2948,6 +3171,8 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
             if _is_shell_syntax_check(verb, seg[1:]):
                 continue
             if verb in script_runners or verb.startswith("python3."):
+                if _extract_inline_python_code_from_seg(seg) is not None:
+                    continue
                 idx = 1
                 while idx < len(seg) and seg[idx].startswith("-"):
                     if seg[idx] == "-m":
