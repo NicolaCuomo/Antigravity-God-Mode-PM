@@ -118,7 +118,7 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
             old_node = nodes.get(old_regia) or {}
             for old_child in old_node.get("children_ids") or []:
                 old_child_node = nodes.get(old_child) or {}
-                if old_child_node.get("superseded_by"):
+                if old_child_node.get("superseded_by") or old_child_node.get("status") in ("ARCHIVED", "DONE"):
                     continue
                 if old_child not in child_ids:
                     child_ids.append(old_child)
@@ -126,8 +126,17 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
                     nodes[old_child]["parent_chat_id"] = active_regia_id
         for c in state.get("cantieri", []):
             cid = c.get("chat_id")
-            if cid and cid not in child_ids:
-                child_ids.append(cid)
+            if not cid or cid in child_ids:
+                continue
+            ex_cn = nodes.get(cid) or {}
+            if ex_cn.get("superseded_by") or ex_cn.get("status") in ("ARCHIVED", "DONE"):
+                continue
+            child_ids.append(cid)
+        child_ids = [
+            x for x in child_ids
+            if not (nodes.get(x) or {}).get("superseded_by")
+            and (nodes.get(x) or {}).get("status") not in ("ARCHIVED", "DONE")
+        ]
 
         regia_owned = hdoc._merge_owned_paths(
             state.get("regia_owned_paths"),
@@ -171,11 +180,14 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
                 nodes[old_regia].setdefault("original_title", nodes[old_regia].get("title") or "")
                 nodes[old_regia]["status"] = "ARCHIVED"
                 nodes[old_regia]["superseded_by"] = active_regia_id
+                nodes[old_regia]["group_id"] = ""
                 nodes[old_regia]["title"] = naming.format_archived_node_title(
                     nodes[old_regia], tree, is_release_regia=is_rel_regia
                 )
         for n_item in nodes.values():
             if n_item.get("root_chat_id") == root_id and n_item.get("parent_chat_id") in regia_prev:
+                if n_item.get("superseded_by") or n_item.get("status") in ("ARCHIVED", "DONE"):
+                    continue
                 n_item["parent_chat_id"] = active_regia_id
                 nid_c = n_item.get("chat_id")
                 if nid_c and not n_item.get("superseded_by") and nid_c not in child_ids:
@@ -218,6 +230,12 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
                 seq_label=c_seq_label,
                 date_code=c_dcode,
             )
+            c_is_archived = c_prev.get("status") == "ARCHIVED"
+            eff_c_title = (
+                naming.format_archived_node_title(c_prev, tree)
+                if c_is_archived
+                else c_title
+            )
             nodes[cid] = {
                 **c_prev,
                 "chat_id": cid,
@@ -233,12 +251,12 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
                 "seq_label": c_seq_label,
                 "created_at": c_created,
                 "date_code": c_dcode,
-                "title": c_title,
+                "title": eff_c_title,
                 "model": c.get("model") or "pro",
                 "project_id": c_pid,
                 "project_name": c_pname,
                 "workspace_path": c.get("target_workspace") or ws_path,
-                "group_id": state.get("group_id") or "" if (c_pid == proj_id) else "",
+                "group_id": "" if c_is_archived else (state.get("group_id") or "" if (c_pid == proj_id) else ""),
                 "owned_paths": c_owned,
                 "handover_path": c.get("handover_path") or "",
                 "state_dir": state.get("state_dir") or "",
@@ -252,6 +270,7 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
                     nodes[old_c].setdefault("original_title", nodes[old_c].get("title") or "")
                     nodes[old_c]["status"] = "ARCHIVED"
                     nodes[old_c]["superseded_by"] = cid
+                    nodes[old_c]["group_id"] = ""
                     nodes[old_c]["title"] = naming.format_archived_node_title(nodes[old_c], tree)
         from gm_core import entity_director
         entity_director.rebuild_protected_repos(reg, changes_out=regia_changes)

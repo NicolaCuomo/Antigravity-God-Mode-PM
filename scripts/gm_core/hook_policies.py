@@ -395,7 +395,16 @@ def handle_session_start(payload: dict) -> dict:
 
     if not chat_id:
         return {}
+    reg_post = _fast_load_registry_if_member(chat_id)
+    is_ret_post, succ_post = _check_retired_node_and_successor(reg_post, chat_id)
     has_inbox = any(os.path.isdir(d) for d in reg_lib.get_bridge_inbox_dirs(chat_id))
+    if is_ret_post:
+        if has_inbox:
+            if succ_post:
+                reg_lib.migrate_unread_bridge_messages(chat_id, succ_post)
+            else:
+                reg_lib.pop_unread_bridge_messages(chat_id)
+        return {}
     if not has_inbox:
         return {}
 
@@ -423,6 +432,15 @@ def handle_pre_invocation(payload: dict) -> dict:
         return {}
 
     reg_lib = _get_reg_lib()
+    is_retired_pre, succ_pre = _check_retired_node_and_successor(reg, chat_id)
+    if is_retired_pre:
+        if has_inbox:
+            if succ_pre:
+                reg_lib.migrate_unread_bridge_messages(chat_id, succ_pre)
+            else:
+                reg_lib.pop_unread_bridge_messages(chat_id)
+        return {}
+
     sections: list[str] = []
     if has_alert_spool:
         try:
@@ -1696,6 +1714,37 @@ def handle_pre_tool_use(payload: dict) -> dict:
 
     return {"decision": "allow"}
 
+
+
+def _check_retired_node_and_successor(reg: dict | None, chat_id: str) -> tuple[bool, str]:
+    """Returns (is_retired, live_successor_id) so archived/superseded/closed chats never receive hook updates."""
+    if not isinstance(reg, dict) or not chat_id:
+        return False, ""
+    nodes = reg.get("nodes") or {}
+    trees = reg.get("trees") or {}
+    node = nodes.get(chat_id)
+    if not isinstance(node, dict):
+        return False, ""
+    root_id = str(node.get("root_chat_id") or "").strip()
+    tree = trees.get(root_id) if root_id else None
+    is_retired = bool(
+        node.get("superseded_by")
+        or str(node.get("status") or "").upper() in ("ARCHIVED", "DONE", "CLOSED")
+        or (isinstance(tree, dict) and tree.get("status") == "CLOSED")
+    )
+    if not is_retired:
+        return False, ""
+    cur = str(node.get("superseded_by") or "").strip()
+    visited = {chat_id}
+    while cur and cur not in visited:
+        visited.add(cur)
+        cn = nodes.get(cur)
+        if not isinstance(cn, dict):
+            break
+        if not cn.get("superseded_by") and str(cn.get("status") or "").upper() not in ("ARCHIVED", "DONE", "CLOSED"):
+            return True, cur
+        cur = str(cn.get("superseded_by") or "").strip()
+    return True, ""
 
 
 def handle_post_tool_use(payload: dict) -> dict:

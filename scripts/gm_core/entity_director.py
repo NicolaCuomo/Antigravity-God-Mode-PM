@@ -1443,7 +1443,7 @@ def cmd_director_init(args: argparse.Namespace) -> int:
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": sup_id,
-                "annotations": {"title": sup_title, "archived": True, "pinned": False},
+                "annotations": {"title": sup_title, "archived": True, "pinned": False, "conversationGroupId": ""},
             })
         except Exception:
             pass
@@ -2572,7 +2572,7 @@ def cmd_director_rollover(args: argparse.Namespace) -> int:
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": old_id,
-                "annotations": {"title": old_arch_title, "archived": True, "pinned": False},
+                "annotations": {"title": old_arch_title, "archived": True, "pinned": False, "conversationGroupId": ""},
             })
             archived_old = True
         except Exception as exc:
@@ -3292,12 +3292,15 @@ def run_hierarchy_audit(
                         state_entity_syncs.append((str(tree["state_dir"]), matched_eid))
                     repairs.append({"kind": "linked_tree_to_entity", "root_chat_id": root_id, "entity_id": matched_eid})
 
-        # Backfill X ARCHIVIO / X ARCHIVED titles on all ARCHIVED or superseded nodes
+        # Backfill X ARCHIVIO / X ARCHIVED titles, clear group_id, and prune archived children_ids & hijacked regia_roots
         for cid, node in c_nodes.items():
             if not isinstance(node, dict):
                 continue
             if node.get("status") == "ARCHIVED" or node.get("superseded_by"):
                 cur_t = str(node.get("title") or "")
+                if node.get("group_id"):
+                    node["group_id"] = ""
+                    node["updated_at"] = ts
                 if not naming.is_archived_chat_title(cur_t):
                     r_id = str(node.get("root_chat_id") or "")
                     is_rel_n = (
@@ -3310,6 +3313,40 @@ def run_hierarchy_audit(
                     node["updated_at"] = ts
                     archived_title_syncs.append((cid, arch_t))
                     repairs.append({"kind": "renamed_archived_chat_title", "chat_id": cid, "title": arch_t})
+            elif isinstance(node.get("children_ids"), list) and node["children_ids"]:
+                live_kids = [
+                    kid for kid in node["children_ids"]
+                    if isinstance(c_nodes.get(kid), dict)
+                    and not c_nodes[kid].get("superseded_by")
+                    and c_nodes[kid].get("status") not in ("ARCHIVED", "DONE")
+                ]
+                if len(live_kids) != len(node["children_ids"]):
+                    node["children_ids"] = live_kids
+                    node["updated_at"] = ts
+                    repairs.append({"kind": "pruned_archived_children_ids", "chat_id": cid})
+
+        for eid, ent_obj in c_entities.items():
+            if not isinstance(ent_obj, dict):
+                continue
+            cur_roots = list(ent_obj.get("regia_roots") or [])
+            clean_roots: list[str] = []
+            for rr in cur_roots:
+                rt = c_trees.get(rr)
+                if not isinstance(rt, dict) or rt.get("status") == "CLOSED":
+                    continue
+                aid = str(rt.get("active_regia_id") or rr).strip()
+                an = c_nodes.get(aid) or {}
+                if str(an.get("role") or "").strip().lower() in naming.DIRECTOR_ROLES:
+                    rt["status"] = "CLOSED"
+                    rt["updated_at"] = ts
+                    repairs.append({"kind": "closed_director_hijacked_legacy_tree", "root_chat_id": rr, "entity_id": eid})
+                    continue
+                if rr not in clean_roots:
+                    clean_roots.append(rr)
+            if clean_roots != cur_roots:
+                ent_obj["regia_roots"] = clean_roots
+                ent_obj["updated_at"] = ts
+                repairs.append({"kind": "pruned_stale_entity_regia_roots", "entity_id": eid})
 
         rebuild_protected_repos(cur)
         repairs.append({"kind": "rebuilt_release_regias_and_protected_repos"})
@@ -3345,7 +3382,7 @@ def run_hierarchy_audit(
             try:
                 adapters._conv_rpc("UpdateConversation", {
                     "conversationId": arch_cid,
-                    "annotations": {"title": arch_title, "archived": True, "pinned": False},
+                    "annotations": {"title": arch_title, "archived": True, "pinned": False, "conversationGroupId": ""},
                 })
             except Exception:
                 pass
@@ -3365,6 +3402,7 @@ def run_hierarchy_audit(
                         continue
                     anns = cv.get("annotations") or {}
                     live_t = str(anns.get("title") or "").strip()
+                    live_gid = str(anns.get("conversationGroupId") or "").strip()
                     reg_n = upd_nodes.get(cid_cv)
                     is_reg_arch = isinstance(reg_n, dict) and (
                         reg_n.get("status") == "ARCHIVED" or bool(reg_n.get("superseded_by"))
@@ -3375,17 +3413,18 @@ def run_hierarchy_audit(
                         cand_t = str(reg_n.get("title") or "")
                         if not naming.is_archived_chat_title(cand_t):
                             cand_t = naming.format_archived_node_title(reg_n)
-                        if live_t != cand_t or not is_ui_arch:
+                        if live_t != cand_t or not is_ui_arch or bool(live_gid):
                             desired_t = cand_t
-                    elif is_ui_arch and live_t and not naming.is_archived_chat_title(live_t):
-                        if naming.parse_chat_title(live_t).get("is_god_mode"):
+                    elif is_ui_arch and live_t:
+                        is_gm_t = naming.is_archived_chat_title(live_t) or bool(naming.parse_chat_title(live_t).get("is_god_mode"))
+                        if is_gm_t and (not naming.is_archived_chat_title(live_t) or bool(live_gid)):
                             desired_t = naming.format_archived_chat_title(live_t)
                     if desired_t:
                         seen_live_arch.add(cid_cv)
                         try:
                             adapters._conv_rpc("UpdateConversation", {
                                 "conversationId": cid_cv,
-                                "annotations": {"title": desired_t, "archived": True, "pinned": False},
+                                "annotations": {"title": desired_t, "archived": True, "pinned": False, "conversationGroupId": ""},
                             })
                             repairs.append({"kind": "synced_live_archived_chat_title", "chat_id": cid_cv, "title": desired_t})
                         except Exception:

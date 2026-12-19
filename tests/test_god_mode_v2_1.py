@@ -1259,6 +1259,109 @@ class GodModeV21TestSuite(unittest.TestCase):
             "X ARCHIVIO | Antigravity — Vecchia Stanza GC (ex-Reg P2)",
         )
 
+    def test_18_archived_chats_unlinked_from_group_and_never_receive_updates_for_life(self) -> None:
+        os.environ.pop("ANTIGRAVITY_PROJECT_ID", None)
+        ws = self.base / "ws_unplug"
+        ws.mkdir(parents=True, exist_ok=True)
+        st_dir = self.base / "state_unplug"
+        self._run_gm_json([
+            "init", "--state-dir", str(st_dir), "--project-title", "Unplug App",
+            "--orchestrator-id", "orch-ul-1", "--project-id", "proj-ul", "--workspace", str(ws),
+        ])
+        spec_p = self.base / "spec_unplug.json"
+        spec_p.write_text(json.dumps({
+            "project_title": "Unplug App",
+            "cantieri": [
+                {"slug": "done_be", "title": "Old API", "domain": "docs_copy", "owned_paths": []},
+                {"slug": "live_fe", "title": "Live UI", "domain": "docs_copy", "owned_paths": []},
+            ],
+        }), encoding="utf-8")
+        self._run_gm_json(["plan", "--state-dir", str(st_dir), "--spec", str(spec_p)])
+
+        updates_by_cid: dict[str, list[dict]] = {}
+        spawn_ids = iter(["child-ul-done", "child-ul-live", "orch-ul-2"])
+
+        def _rpc_unplug(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": next(spawn_ids)}}
+            if method == "UpdateConversation":
+                cid = str(payload.get("conversationId") or "")
+                updates_by_cid.setdefault(cid, []).append(dict(payload.get("annotations") or {}))
+                return {}
+            if method == "ListConversations":
+                if payload.get("includeArchived"):
+                    return {
+                        "conversations": [
+                            {
+                                "id": "gc-still-grouped-1",
+                                "annotations": {
+                                    "title": "X ARCHIVIO | Unplug App — Old Room (ex-Reg P1)",
+                                    "archived": True,
+                                    "conversationGroupId": "gm-stale-group",
+                                },
+                            }
+                        ]
+                    }
+                return {"conversations": []}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_unplug):
+            self._run_gm_json(["spawn", "--state-dir", str(st_dir)])
+            self._run_gm_json([
+                "director-init", "--entity-name", "Unplug Corp", "--entity-id", "ent-unplug",
+                "--director-chat-id", "dir-ul-1", "--attach-roots", "orch-ul-1",
+            ])
+            self._run_gm_json(["done", "--chat-id", "child-ul-done", "--summary", "Completed and closed"])
+            (st_dir / "HANDOVER_0_orchestrator.md").write_text("# Handover\n" + ("Unplug R1 completely. " * 4), encoding="utf-8")
+            self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Fresh R2"])
+
+        # 1. UpdateConversation on archived child & superseded R1 MUST clear conversationGroupId=""
+        self.assertEqual(updates_by_cid["child-ul-done"][-1].get("conversationGroupId"), "")
+        self.assertEqual(updates_by_cid["orch-ul-1"][-1].get("conversationGroupId"), "")
+        reg_now = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg_now["nodes"]["orch-ul-1"].get("group_id"), "")
+        self.assertEqual(reg_now["nodes"]["child-ul-done"].get("group_id"), "")
+        self.assertNotIn("child-ul-done", reg_now["nodes"]["orch-ul-2"].get("children_ids") or [])
+
+        # 2. PreInvocation and PostToolUse on archived/superseded chats return {} (zero updates for life!)
+        gm_bridge.write_bridge_message(
+            from_chat_id="child-ul-live", from_project_id="proj-ul",
+            to_chat_id="orch-ul-1", to_project_id="proj-ul",
+            kind="REPORT", summary="Stray message sent directly to file inbox",
+        )
+        self.assertEqual(god_mode_hook.handle_pre_invocation({"conversationId": "orch-ul-1", "invocationNum": 1}), {})
+        self.assertEqual(god_mode_hook.handle_post_tool_use({"conversationId": "orch-ul-1"}), {})
+        self.assertEqual(god_mode_hook.handle_pre_invocation({"conversationId": "child-ul-done", "invocationNum": 1}), {})
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-ul-1")), 0)
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-ul-2")), 1)
+        gm_bridge.pop_unread_bridge_messages("orch-ul-2")
+
+        # 3. bridge-send to superseded R1 redirects automatically to live R2; bridge-send to closed child is rejected
+        rc_redir, bs_redir = self._run_gm_json([
+            "bridge-send", "--from", "child-ul-live", "--to", "orch-ul-1",
+            "--kind", "REPORT", "--summary", "Auto redirect to R2",
+        ])
+        self.assertEqual(rc_redir, 0)
+        self.assertEqual(bs_redir["to_chat_id"], "orch-ul-2")
+        self.assertEqual(bs_redir.get("redirected_from_chat_id"), "orch-ul-1")
+        self.assertIn("Recipient='orch-ul-2'", bs_redir.get("immediate_action", ""))
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-ul-1")), 0)
+
+        rc_closed, out_closed = self._run_gm_json([
+            "bridge-send", "--from", "orch-ul-2", "--to", "child-ul-done",
+            "--kind", "DISPATCH", "--summary", "Must never wake archived child",
+        ])
+        self.assertEqual(rc_closed, 1)
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("child-ul-done")), 0)
+
+        # 4. hierarchy-audit --apply --live-api clears lingering conversationGroupId on already-renamed archived chats
+        updates_by_cid.clear()
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_unplug):
+            rep_ul = gm_ed.run_hierarchy_audit(apply=True, include_live_api=True)
+        self.assertEqual(rep_ul["status"], "REPAIRED", rep_ul)
+        self.assertIn("gc-still-grouped-1", updates_by_cid)
+        self.assertEqual(updates_by_cid["gc-still-grouped-1"][-1].get("conversationGroupId"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

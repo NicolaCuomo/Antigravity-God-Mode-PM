@@ -70,16 +70,66 @@ def cmd_ack(args: argparse.Namespace) -> int:
 
 
 
+def _resolve_active_recipient(reg: dict, raw_to_id: str) -> tuple[str, dict, str]:
+    """Follows superseded_by chain to active recipient; raises ValueError if target is permanently archived with no successor."""
+    nodes = reg.get("nodes") or {}
+    trees = reg.get("trees") or {}
+    entities = reg.get("entities") or {}
+    orig_node = nodes.get(raw_to_id)
+    if not isinstance(orig_node, dict):
+        return raw_to_id, {}, ""
+
+    is_retired = bool(
+        orig_node.get("superseded_by")
+        or str(orig_node.get("status") or "").upper() in ("ARCHIVED", "DONE", "CLOSED")
+    )
+    if not is_retired:
+        return raw_to_id, orig_node, ""
+
+    cur = str(orig_node.get("superseded_by") or "").strip()
+    visited = {raw_to_id}
+    while cur and cur not in visited:
+        visited.add(cur)
+        cn = nodes.get(cur)
+        if not isinstance(cn, dict):
+            break
+        if not cn.get("superseded_by") and str(cn.get("status") or "").upper() not in ("ARCHIVED", "DONE", "CLOSED"):
+            return cur, cn, raw_to_id
+        cur = str(cn.get("superseded_by") or "").strip()
+
+    role_low = str(orig_node.get("role") or "").strip().lower()
+    if role_low in naming.ORCHESTRATOR_ROLES:
+        r_id = str(orig_node.get("root_chat_id") or raw_to_id).strip()
+        tr = trees.get(r_id) or {}
+        aid = str(tr.get("active_regia_id") or "").strip()
+        an = nodes.get(aid) if aid else None
+        if aid and aid != raw_to_id and tr.get("status") != "CLOSED" and isinstance(an, dict):
+            if not an.get("superseded_by") and str(an.get("status") or "").upper() not in ("ARCHIVED", "DONE", "CLOSED"):
+                return aid, an, raw_to_id
+    elif role_low in naming.DIRECTOR_ROLES:
+        eid = str(orig_node.get("entity_id") or "").strip()
+        ent = entities.get(eid) or {}
+        did = str(ent.get("director_chat_id") or "").strip()
+        dn = nodes.get(did) if did else None
+        if did and did != raw_to_id and isinstance(dn, dict):
+            if not dn.get("superseded_by") and str(dn.get("status") or "").upper() not in ("ARCHIVED", "DONE", "CLOSED"):
+                return did, dn, raw_to_id
+
+    raise ValueError(
+        f"Target chat '{raw_to_id}' is permanently archived/closed and disconnected from updates (no active successor)."
+    )
+
+
 def cmd_bridge_send(args: argparse.Namespace) -> int:
     from_id = (args.from_chat or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
     if not from_id or not args.to_chat:
         raise ValueError("Both --from and --to are required.")
-    to_id = args.to_chat.strip()
+    raw_to_id = args.to_chat.strip()
     reg = alerts_spool.overlay_spooled_alerts(
         storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
     )
     from_node = (reg.get("nodes") or {}).get(from_id) or {}
-    to_node = (reg.get("nodes") or {}).get(to_id) or {}
+    to_id, to_node, redirected_from = _resolve_active_recipient(reg, raw_to_id)
     env_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if args.from_chat and from_node.get("project_id") and (not env_cid or from_id != env_cid):
@@ -110,6 +160,8 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
         caller_workspace=str(from_node.get("workspace_path") or ""),
     )
     msg["same_project"] = same_project
+    if redirected_from:
+        msg["redirected_from_chat_id"] = redirected_from
     msg["can_use_send_message"] = same_project
     msg["wakeup_required"] = not same_project
     msg["wakeup_link"] = wakeup_link

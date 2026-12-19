@@ -568,7 +568,7 @@ def _execute_self_rollover(args: argparse.Namespace, state_path: str, state: dic
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": old_id,
-                "annotations": {"title": old_arch_title, "archived": True, "pinned": False},
+                "annotations": {"title": old_arch_title, "archived": True, "pinned": False, "conversationGroupId": ""},
             })
         except Exception as exc:
             archive_warning = str(exc)
@@ -747,7 +747,7 @@ def cmd_rollover(args: argparse.Namespace) -> int:
                 try:
                     adapters._conv_rpc("UpdateConversation", {
                         "conversationId": old_id,
-                        "annotations": {"title": old_c_arch_title, "archived": True, "pinned": False},
+                        "annotations": {"title": old_c_arch_title, "archived": True, "pinned": False, "conversationGroupId": ""},
                     })
                 except Exception as exc:
                     archive_warning = str(exc)
@@ -893,6 +893,10 @@ def cmd_done(args: argparse.Namespace) -> int:
             node["title"] = naming.format_archived_node_title(
                 node, (reg.get("trees") or {}).get(node.get("root_chat_id") or cid)
             )
+            node["group_id"] = ""
+        p_cid = str(node.get("parent_chat_id") or "").strip()
+        if p_cid and isinstance(nodes.get(p_cid), dict) and cid in (nodes[p_cid].get("children_ids") or []):
+            nodes[p_cid]["children_ids"] = [x for x in nodes[p_cid]["children_ids"] if x != cid]
         if node.get("needs_human"):
             node["needs_human"]["ack"] = True
             node["needs_human"]["acked_at"] = storage.now_iso()
@@ -934,7 +938,7 @@ def cmd_done(args: argparse.Namespace) -> int:
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": cid,
-                "annotations": {"title": info["title"], "archived": True, "pinned": False},
+                "annotations": {"title": info["title"], "archived": True, "pinned": False, "conversationGroupId": ""},
             })
             info["archived"] = True
         except Exception as exc:
