@@ -3349,6 +3349,54 @@ def run_hierarchy_audit(
                 })
             except Exception:
                 pass
+        try:
+            page_tok = ""
+            seen_page_toks: set[str] = set()
+            upd_nodes = (updated.get("nodes") or {}) if isinstance(updated, dict) else {}
+            for _ in range(25):
+                req_body: dict[str, Any] = {"pageSize": 100, "includeArchived": True}
+                if page_tok:
+                    req_body["pageToken"] = page_tok
+                resp_all = adapters._conv_rpc("ListConversations", req_body)
+                convs_all = resp_all.get("conversations") or []
+                for cv in convs_all:
+                    cid_cv = str(cv.get("id") or "").strip()
+                    if not cid_cv or cid_cv in seen_live_arch:
+                        continue
+                    anns = cv.get("annotations") or {}
+                    live_t = str(anns.get("title") or "").strip()
+                    reg_n = upd_nodes.get(cid_cv)
+                    is_reg_arch = isinstance(reg_n, dict) and (
+                        reg_n.get("status") == "ARCHIVED" or bool(reg_n.get("superseded_by"))
+                    )
+                    is_ui_arch = bool(anns.get("archived"))
+                    desired_t = ""
+                    if is_reg_arch:
+                        cand_t = str(reg_n.get("title") or "")
+                        if not naming.is_archived_chat_title(cand_t):
+                            cand_t = naming.format_archived_node_title(reg_n)
+                        if live_t != cand_t or not is_ui_arch:
+                            desired_t = cand_t
+                    elif is_ui_arch and live_t and not naming.is_archived_chat_title(live_t):
+                        if naming.parse_chat_title(live_t).get("is_god_mode"):
+                            desired_t = naming.format_archived_chat_title(live_t)
+                    if desired_t:
+                        seen_live_arch.add(cid_cv)
+                        try:
+                            adapters._conv_rpc("UpdateConversation", {
+                                "conversationId": cid_cv,
+                                "annotations": {"title": desired_t, "archived": True, "pinned": False},
+                            })
+                            repairs.append({"kind": "synced_live_archived_chat_title", "chat_id": cid_cv, "title": desired_t})
+                        except Exception:
+                            pass
+                next_tok = str(resp_all.get("nextPageToken") or "").strip()
+                if not next_tok or not convs_all or next_tok in seen_page_toks:
+                    break
+                seen_page_toks.add(next_tok)
+                page_tok = next_tok
+        except Exception:
+            pass
     for from_cid, from_pid, to_cid, to_pid, gid in child_notifications:
         bridge_locks.write_bridge_message(
             from_chat_id=from_cid,

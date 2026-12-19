@@ -1197,6 +1197,18 @@ class GodModeV21TestSuite(unittest.TestCase):
                 updates_by_cid.setdefault(cid, []).append(dict(payload.get("annotations") or {}))
                 return {}
             if method == "ListConversations":
+                if payload.get("includeArchived"):
+                    return {
+                        "conversations": [
+                            {
+                                "id": "gc-old-regia-99",
+                                "annotations": {
+                                    "title": "REGIA | Antigravity — Vecchia Stanza GC (P2)",
+                                    "archived": True,
+                                },
+                            }
+                        ]
+                    }
                 return {"conversations": []}
             return {}
 
@@ -1241,6 +1253,11 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertTrue(updates_by_cid["old-dir-p4"][-1]["archived"])
         self.assertIn("done-child-3", updates_by_cid)
         self.assertEqual(updates_by_cid["done-child-3"][-1]["title"], "X ARCHIVIO | Antigravity — Vecchia Grafica (ex-Rep 3)")
+        self.assertIn("gc-old-regia-99", updates_by_cid)
+        self.assertEqual(
+            updates_by_cid["gc-old-regia-99"][-1]["title"],
+            "X ARCHIVIO | Antigravity — Vecchia Stanza GC (ex-Reg P2)",
+        )
 
 
 if __name__ == "__main__":
