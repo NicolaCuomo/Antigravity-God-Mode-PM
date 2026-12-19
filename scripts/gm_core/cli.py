@@ -163,7 +163,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bsend.add_argument("--deploy-env", choices=["local", "staging", "prod"], default=None, help="Target deployment environment context")
     p_bsend.add_argument("--deploy-order", default=None, help="Optional release step sequence (e.g. migrations->backend->hosting)")
     p_bsend.add_argument("--ports-manifest", default=None, help="Short string/JSON describing local ports and reload state (e.g. port=8080,reload=false,stale_after_commit=true)")
+    p_bsend.add_argument("--expect-reply", action="store_true", help="Register single-shot pending_callback return receipt on recipient (hop_count=0 only)")
     p_bsend.add_argument("--notify", action="store_true", help="Send a desktop notification when manual wakeup is required")
+    p_bsend.add_argument("--json", action="store_true", help="Output structured JSON (default)")
 
     p_bread = sub.add_parser("bridge-read", help="Read and consume pending cross-project bridge messages")
     p_bread.add_argument("--chat-id", default=None)
@@ -213,6 +215,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_haud.add_argument("--apply", action="store_true", help="Repair broken hierarchy links atomically")
     p_haud.add_argument("--live-api", action="store_true", help="Also query ListConversations for un-registered twin orchestrator windows")
     p_haud.add_argument("--json", action="store_true")
+
+    for radar_cmd in ("radar", "stalled-radar"):
+        p_rad = sub.add_parser(radar_cmd, help="Read-only <1s stalled projects radar (unread idle inboxes, missing directors, orphan trees, unrotated handovers, overdue callbacks)")
+        p_rad.add_argument("--entity-id", default=None, help="Zero-Leak filter restricted strictly to a single Company Entity")
+        p_rad.add_argument("--stale-minutes", type=float, default=15.0, help="Minutes threshold for overdue pending_callbacks (default 15)")
+        p_rad.add_argument("--no-live-api", action="store_true", help="Skip live ConversationService runState/archived lookup")
+        p_rad.add_argument("--json", action="store_true")
 
     p_accrec = sub.add_parser("access-record", help="Record validated service login state (zero passwords/cookies)")
     p_accrec.add_argument("--service", required=True, help="Service name (e.g. heygen, google_flow, gmail)")
@@ -410,6 +419,8 @@ def main() -> int:
         "rollback": deploy.cmd_rollback,
         "doctor": tools.cmd_doctor,
         "hierarchy-audit": entity_director.cmd_hierarchy_audit,
+        "radar": entity_director.cmd_stalled_radar,
+        "stalled-radar": entity_director.cmd_stalled_radar,
         "access-record": tools.cmd_access_record,
         "access-status": tools.cmd_access_status,
         "bootstrap": tools.cmd_bootstrap,

@@ -1362,6 +1362,244 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertIn("gc-still-grouped-1", updates_by_cid)
         self.assertEqual(updates_by_cid["gc-still-grouped-1"][-1].get("conversationGroupId"), "")
 
+    def test_19_single_shot_callback_return_receipt_anti_ping_pong(self) -> None:
+        os.environ.pop("ANTIGRAVITY_PROJECT_ID", None)
+        ws = self.base / "ws_cb"
+        ws.mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-cb"] = {
+            "root_chat_id": "orch-cb",
+            "active_regia_id": "orch-cb",
+            "project_id": "proj-cb",
+            "project_title": "Callback App",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["dir-cb"] = {
+            "chat_id": "dir-cb",
+            "root_chat_id": "dir-cb",
+            "role": "director",
+            "title": "DIRETTORE | Callback — Comando",
+            "project_id": "proj-cb",
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["orch-cb"] = {
+            "chat_id": "orch-cb",
+            "root_chat_id": "orch-cb",
+            "role": "regia",
+            "title": "REGIA | Callback App — Coord",
+            "project_id": "proj-cb",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        # 1. Director sends DIRECTIVE (hop_count=0) -> creates pending_callback on orch-cb
+        rc_d, out_d = self._run_gm_json([
+            "bridge-send", "--from", "dir-cb", "--to", "orch-cb",
+            "--kind", "DIRECTIVE", "--summary", "Ship hotfix v2.1.5",
+        ])
+        self.assertEqual(rc_d, 0)
+        self.assertTrue(out_d.get("callback_registered"))
+        reg_mid = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        cb_map = reg_mid["nodes"]["orch-cb"].get("pending_callbacks") or {}
+        self.assertIn("dir-cb", cb_map)
+        self.assertEqual(cb_map["dir-cb"]["reply_to_chat_id"], "dir-cb")
+
+        # 2. PreInvocation on orch-cb injects [God Mode Callback Required] with dir-cb
+        pre_orch = god_mode_hook.handle_pre_invocation({"conversationId": "orch-cb", "invocationNum": 1})
+        inj_txt = "\n".join(s["systemMessage"]["systemMessage"] for s in pre_orch.get("injectSteps", []))
+        self.assertIn("[God Mode Callback Required]", inj_txt)
+        self.assertIn("dir-cb", inj_txt)
+
+        # 3. Single-Shot Anti-Ping-Pong: orch-cb replies with REPORT -> closes callback on orch-cb AND NEVER creates callback on dir-cb!
+        rc_r, out_r = self._run_gm_json([
+            "bridge-send", "--from", "orch-cb", "--to", "dir-cb",
+            "--kind", "REPORT", "--summary", "Hotfix v2.1.5 shipped", "--expect-reply",
+        ])
+        self.assertEqual(rc_r, 0)
+        self.assertFalse(out_r.get("callback_registered"))
+        self.assertTrue(out_r.get("callback_fulfilled"))
+        reg_after = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg_after["nodes"]["orch-cb"].get("pending_callbacks") or {}, {})
+        self.assertIsNone(reg_after["nodes"]["orch-cb"].get("pending_callback"))
+        self.assertEqual(reg_after["nodes"]["dir-cb"].get("pending_callbacks") or {}, {})
+
+        # Also hop_count >= 1 NEVER registers a callback even on DIRECTIVE
+        rc_h, out_h = self._run_gm_json([
+            "bridge-send", "--from", "dir-cb", "--to", "orch-cb",
+            "--kind", "DIRECTIVE", "--hop-count", "1", "--summary", "Forwarded notice",
+        ])
+        self.assertEqual(rc_h, 0)
+        self.assertFalse(out_h.get("callback_registered"))
+        reg_hop = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg_hop["nodes"]["orch-cb"].get("pending_callbacks") or {}, {})
+
+    def test_20_zero_leak_wrong_director_suggests_own_entity_director(self) -> None:
+        os.environ.pop("ANTIGRAVITY_PROJECT_ID", None)
+        ws_alpha = self.base / "ws_alpha_client"
+        ws_beta = self.base / "ws_beta_oss"
+        ws_alpha.mkdir(parents=True, exist_ok=True)
+        ws_beta.mkdir(parents=True, exist_ok=True)
+
+        self._run_gm_json([
+            "init", "--state-dir", str(self.base / "st_alpha"), "--project-title", "Alpha Suite",
+            "--orchestrator-id", "orch-alpha", "--project-id", "proj-a", "--workspace", str(ws_alpha),
+        ])
+        self._run_gm_json([
+            "init", "--state-dir", str(self.base / "st_beta"), "--project-title", "Beta Public",
+            "--orchestrator-id", "orch-beta", "--project-id", "proj-b", "--workspace", str(ws_beta),
+        ])
+        self._run_gm_json([
+            "director-init", "--entity-name", "Alpha Enterprise", "--entity-id", "ent-alpha",
+            "--tier", "enterprise_client", "--director-chat-id", "dir-alpha-true", "--attach-roots", "orch-alpha",
+        ])
+        self._run_gm_json([
+            "director-init", "--entity-name", "SecretForeignName", "--entity-id", "ent-secret-foreign",
+            "--tier", "public_oss", "--director-chat-id", "dir-foreign-99", "--attach-roots", "orch-beta",
+        ])
+
+        # orch-alpha mistakenly tries to bridge-send to dir-foreign-99 -> blocked by Zero-Leak,
+        # suggests dir-alpha-true + Alpha Director title, and NEVER leaks 'SecretForeignName' or 'ent-secret-foreign'!
+        rc_err, out_err = self._run_gm_json([
+            "bridge-send", "--from", "orch-alpha", "--to", "dir-foreign-99",
+            "--kind", "REPORT", "--summary", "Misrouted report", "--json",
+        ])
+        self.assertEqual(rc_err, 1)
+        err_msg = str(out_err.get("error") or "")
+        self.assertIn("Zero-Leak", err_msg)
+        self.assertIn("dir-alpha-true", err_msg)
+        self.assertIn("Alpha Enterprise", err_msg)
+        self.assertNotIn("SecretForeignName", err_msg)
+        self.assertNotIn("ent-secret-foreign", err_msg)
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("dir-foreign-99")), 0)
+
+    def test_21_stalled_radar_detects_all_5_stall_classes_with_zero_leak_filter(self) -> None:
+        os.environ.pop("ANTIGRAVITY_PROJECT_ID", None)
+        ws_r = self.base / "ws_radar"
+        ws_r.mkdir(parents=True, exist_ok=True)
+        st_r = self.base / "st_radar"
+        self._run_gm_json([
+            "init", "--state-dir", str(st_r), "--project-title", "Radar App",
+            "--orchestrator-id", "orch-rad-1", "--project-id", "proj-rad", "--workspace", str(ws_r),
+        ])
+        self._run_gm_json([
+            "director-init", "--entity-name", "Radar Entity", "--entity-id", "ent-radar",
+            "--tier", "public_oss", "--director-chat-id", "dir-rad-1", "--attach-roots", "orch-rad-1",
+        ])
+
+        # Add: (b) entity without director_chat_id, (c) orphan active tree without entity_id,
+        # (d) active child archived in IDE + active child with updated HANDOVER ready,
+        # (a) dormant chat with unread inbox, (e) overdue pending_callback > 15m
+        handover_ready = st_r / "HANDOVER_2_api_ready.md"
+        handover_ready.write_text("# Ready for rollover\n" + ("Completed milestone. " * 4), encoding="utf-8")
+        now_t = os.path.getmtime(handover_ready)
+
+        def _seed_stalls(cur: dict) -> dict:
+            cur["entities"]["ent-nodir"] = {
+                "entity_id": "ent-nodir",
+                "entity_name": "NoDir Entity",
+                "isolation_tier": "internal_platform",
+                "director_chat_id": "",
+                "regia_roots": [],
+            }
+            cur["trees"]["orch-orphan"] = {
+                "root_chat_id": "orch-orphan",
+                "active_regia_id": "orch-orphan",
+                "project_title": "Orphan Project",
+                "entity_id": None,
+                "status": "ACTIVE",
+            }
+            cur["nodes"]["orch-orphan"] = {
+                "chat_id": "orch-orphan",
+                "root_chat_id": "orch-orphan",
+                "role": "regia",
+                "title": "REGIA | Orphan Project",
+                "status": "ACTIVE",
+            }
+            cur["nodes"]["child-ide-arch"] = {
+                "chat_id": "child-ide-arch",
+                "root_chat_id": "orch-rad-1",
+                "parent_chat_id": "orch-rad-1",
+                "role": "cantiere",
+                "title": "Reparto 1 | Radar App — Archived In IDE",
+                "project_id": "proj-rad",
+                "status": "ACTIVE",
+            }
+            cur["nodes"]["child-ho-ready"] = {
+                "chat_id": "child-ho-ready",
+                "root_chat_id": "orch-rad-1",
+                "parent_chat_id": "orch-rad-1",
+                "role": "cantiere",
+                "title": "Reparto 2 | Radar App — Handover Ready",
+                "project_id": "proj-rad",
+                "handover_path": str(handover_ready),
+                "created_at": "2026-12-01T00:00:00+0000",
+                "status": "ACTIVE",
+                "pending_callbacks": {
+                    "dir-rad-1": {
+                        "reply_to_chat_id": "dir-rad-1",
+                        "reply_to_title": "DIRETTORE | Radar Entity",
+                        "kind": "DIRECTIVE",
+                        "summary": "Overdue task",
+                        "created_at": "2026-12-01T00:00:00+0000",
+                        "created_ts": now_t - 3600.0,
+                    }
+                },
+            }
+            return cur
+
+        gm_storage.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _seed_stalls)
+        os.utime(handover_ready, (now_t + 10.0, now_t + 10.0))
+
+        # Queue unread message for orch-rad-1 and make its transcript idle
+        gm_bridge.write_bridge_message(
+            from_chat_id="dir-rad-1", from_project_id="proj-rad",
+            to_chat_id="orch-rad-1", to_project_id="proj-rad",
+            kind="DIRECTIVE", summary="Unread directive waiting in inbox",
+        )
+        tr_d = self.brain_dir / "orch-rad-1" / ".system_generated" / "logs"
+        tr_d.mkdir(parents=True, exist_ok=True)
+        tr_f = tr_d / "transcript.jsonl"
+        tr_f.write_text('{"type":"USER_INPUT","content":"hi"}\n', encoding="utf-8")
+        os.utime(tr_f, (now_t - 7200.0, now_t - 7200.0))
+
+        def _fake_rpc_radar(method: str, payload: dict) -> dict:
+            if method == "ListConversations":
+                return {
+                    "conversations": [
+                        {"id": "child-ide-arch", "annotations": {"archived": True, "title": "Reparto 1"}, "state": {"runState": "RUN_STATE_IDLE"}},
+                        {"id": "orch-rad-1", "annotations": {"archived": False, "title": "REGIA | Radar"}, "state": {"runState": "RUN_STATE_IDLE"}},
+                    ]
+                }
+            if method == "GetConversation":
+                cid = payload.get("conversationId")
+                if cid == "child-ide-arch":
+                    return {"conversation": {"annotations": {"archived": True}, "state": {"runState": "RUN_STATE_IDLE"}}}
+                return {"conversation": {"annotations": {"archived": False}, "state": {"runState": "RUN_STATE_IDLE"}}}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_fake_rpc_radar):
+            rc_all, rad_all = self._run_gm_json(["radar", "--stale-minutes", "15", "--json"])
+            rc_scoped, rad_scoped = self._run_gm_json(["stalled-radar", "--entity-id", "ent-radar", "--stale-minutes", "15", "--json"])
+
+        self.assertEqual(rc_all, 0)
+        self.assertTrue(any(x["chat_id"] == "orch-rad-1" and x["unread_count"] == 1 for x in rad_all["idle_with_unread_inbox"]))
+        self.assertTrue(any(x["entity_id"] == "ent-nodir" for x in rad_all["entities_missing_director"]))
+        self.assertTrue(any(x["root_chat_id"] == "orch-orphan" for x in rad_all["orphan_active_trees_missing_entity"]))
+        stale_ids = {x["chat_id"]: x["reason"] for x in rad_all["stale_active_workstreams"]}
+        self.assertEqual(stale_ids.get("child-ide-arch"), "archived_in_ide_but_active_in_registry")
+        self.assertEqual(stale_ids.get("child-ho-ready"), "handover_ready_unrotated")
+        self.assertTrue(any(x["chat_id"] == "child-ho-ready" and x["reply_to_chat_id"] == "dir-rad-1" for x in rad_all["overdue_pending_callbacks"]))
+
+        # Scoped --entity-id ent-radar MUST NOT leak ent-nodir or unrelated orch-orphan
+        self.assertEqual(rc_scoped, 0)
+        scoped_str = json.dumps(rad_scoped)
+        self.assertNotIn("ent-nodir", scoped_str)
+        self.assertNotIn("NoDir Entity", scoped_str)
+        self.assertNotIn("orch-orphan", scoped_str)
+        self.assertTrue(any(x["chat_id"] == "orch-rad-1" for x in rad_scoped["idle_with_unread_inbox"]))
+
 
 if __name__ == "__main__":
     unittest.main()

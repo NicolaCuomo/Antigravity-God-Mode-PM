@@ -120,6 +120,88 @@ def _resolve_active_recipient(reg: dict, raw_to_id: str) -> tuple[str, dict, str
     )
 
 
+_CALLBACK_TRIGGER_KINDS = frozenset({"DIRECTIVE", "HANDOFF", "URGENT_DIRECTIVE"})
+_CALLBACK_REPLY_KINDS = frozenset({"REPORT", "STATUS_UPDATE", "RELEASE_DONE", "DONE", "ACK"})
+
+
+def _resolve_node_entity_id_zero_leak(reg: dict, chat_id: str, node: dict) -> str:
+    """Resolves the Company Entity ID owning chat_id/node using ONLY direct links or canonical repo_key (never project_id)."""
+    if not isinstance(reg, dict) or not chat_id:
+        return ""
+    direct_eid = str((node or {}).get("entity_id") or "").strip()
+    if direct_eid:
+        return direct_eid
+    entities = reg.get("entities") or {}
+    for eid, ent in entities.items():
+        if not isinstance(ent, dict):
+            continue
+        if chat_id == str(ent.get("director_chat_id") or "").strip() or chat_id in (ent.get("previous_director_ids") or []):
+            return eid
+    trees = reg.get("trees") or {}
+    root_id = str((node or {}).get("root_chat_id") or chat_id).strip()
+    tree = trees.get(root_id) if isinstance(trees.get(root_id), dict) else {}
+    tree_eid = str(tree.get("entity_id") or "").strip()
+    if tree_eid:
+        return tree_eid
+    from gm_core import entity_director as _ed
+    matched = _ed._match_entity_for_tree(reg, root_id, tree or {"workspace_path": (node or {}).get("workspace_path") or ""})
+    return str(matched or "").strip()
+
+
+def _enforce_zero_leak_bridge_target(reg: dict, from_id: str, from_node: dict, to_id: str, to_node: dict) -> None:
+    """Blocks cross-entity/cross-tier bridge-send violations while suggesting the sender's OWN Company Director (Zero-Leak)."""
+    if not isinstance(reg, dict) or not to_node:
+        return
+    entities = reg.get("entities") or {}
+    if not entities:
+        return
+    from_eid = _resolve_node_entity_id_zero_leak(reg, from_id, from_node)
+    to_eid = _resolve_node_entity_id_zero_leak(reg, to_id, to_node)
+    if not to_eid or from_eid == to_eid:
+        return
+
+    to_role = str(to_node.get("role") or "").strip().lower()
+    to_ent = entities.get(to_eid) if isinstance(entities.get(to_eid), dict) else {}
+    from_ent = entities.get(from_eid) if (from_eid and isinstance(entities.get(from_eid), dict)) else {}
+    to_tier = str(to_ent.get("isolation_tier") or "internal_platform")
+    from_tier = str(from_ent.get("isolation_tier") or "internal_platform") if from_eid else ""
+
+    is_wrong_director = to_role in naming.DIRECTOR_ROLES
+    tiers_pair = {from_tier, to_tier} if from_eid else set()
+    is_cross_tier_violation = bool(
+        from_eid
+        and (
+            ("public_oss" in tiers_pair and "enterprise_client" in tiers_pair)
+            or "enterprise_client" in tiers_pair
+        )
+    )
+    if not (is_wrong_director or is_cross_tier_violation):
+        return
+
+    nodes = reg.get("nodes") or {}
+    if from_eid and from_ent:
+        own_name = str(from_ent.get("entity_name") or from_eid).strip()
+        own_dir_id = str(from_ent.get("director_chat_id") or "").strip()
+        own_dir_node = nodes.get(own_dir_id) if own_dir_id else None
+        if own_dir_id and isinstance(own_dir_node, dict) and own_dir_node.get("status") not in ("ARCHIVED", "DONE", "CLOSED"):
+            own_dir_title = str(own_dir_node.get("title") or own_name).strip()
+            raise ValueError(
+                f"Zero-Leak boundary: target chat '{to_id}' belongs to a different Company Entity/isolation tier. "
+                f"Your own entity ('{from_eid}' — {own_name}) Company Director is "
+                f"[{_safe_md_link_label(own_dir_title)}](conversation://{own_dir_id}) (director_chat_id='{own_dir_id}'). "
+                f"Send your message with '--to {own_dir_id}' instead."
+            )
+        raise ValueError(
+            f"Zero-Leak boundary: target chat '{to_id}' belongs to a different Company Entity/isolation tier. "
+            f"Your own entity ('{from_eid}' — {own_name}) currently has no active director_chat_id assigned "
+            f"(run 'god_mode.py director-init --entity-id {from_eid}')."
+        )
+    raise ValueError(
+        f"Zero-Leak boundary: target chat '{to_id}' belongs to a protected Company Entity/isolation tier "
+        f"and your workspace is not attached to any Company Director yet."
+    )
+
+
 def cmd_bridge_send(args: argparse.Namespace) -> int:
     from_id = (args.from_chat or os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
     if not from_id or not args.to_chat:
@@ -130,6 +212,7 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
     )
     from_node = (reg.get("nodes") or {}).get(from_id) or {}
     to_id, to_node, redirected_from = _resolve_active_recipient(reg, raw_to_id)
+    _enforce_zero_leak_bridge_target(reg, from_id, from_node, to_id, to_node)
     env_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if args.from_chat and from_node.get("project_id") and (not env_cid or from_id != env_cid):
@@ -162,6 +245,68 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
     msg["same_project"] = same_project
     if redirected_from:
         msg["redirected_from_chat_id"] = redirected_from
+
+    kind_up = str(args.kind or "REPORT").strip().upper()
+    hop_val = int(getattr(args, "hop_count", 0) or 0)
+    is_reply_kind = kind_up in _CALLBACK_REPLY_KINDS
+    should_fulfill_cb = is_reply_kind or hop_val >= 1
+    should_register_cb = (
+        hop_val == 0
+        and not is_reply_kind
+        and from_id != to_id
+        and (kind_up in _CALLBACK_TRIGGER_KINDS or bool(getattr(args, "expect_reply", False)))
+    )
+    cb_holder = {"registered": False, "fulfilled": False}
+    if (should_fulfill_cb or should_register_cb) and not msg.get("blocked_by_circuit_breaker"):
+        def _mutate_callbacks(cur_reg: dict) -> dict:
+            c_nodes = cur_reg.get("nodes") or {}
+            if should_fulfill_cb and isinstance(c_nodes.get(from_id), dict):
+                fn = c_nodes[from_id]
+                cbs = fn.get("pending_callbacks")
+                if isinstance(cbs, dict) and cbs:
+                    removed = False
+                    for cand_k in list(cbs.keys()):
+                        if cand_k in (to_id, raw_to_id):
+                            cbs.pop(cand_k, None)
+                            removed = True
+                    if not removed and len(cbs) == 1:
+                        only_k = next(iter(cbs.keys()))
+                        resolved_only, _, _ = _resolve_active_recipient(cur_reg, only_k) if only_k in c_nodes else (only_k, {}, "")
+                        if resolved_only in (to_id, raw_to_id):
+                            cbs.pop(only_k, None)
+                            removed = True
+                    if removed:
+                        fn["pending_callback"] = next(iter(cbs.values()), None)
+                        fn["updated_at"] = storage.now_iso()
+                        cb_holder["fulfilled"] = True
+            if should_register_cb and isinstance(c_nodes.get(to_id), dict):
+                tn = c_nodes[to_id]
+                cbs_to = tn.get("pending_callbacks")
+                if not isinstance(cbs_to, dict):
+                    cbs_to = {}
+                    tn["pending_callbacks"] = cbs_to
+                cb_entry = {
+                    "reply_to_chat_id": from_id,
+                    "reply_to_title": str(from_node.get("title") or from_id[:8]).strip(),
+                    "reply_to_project_id": from_pid,
+                    "message_id": msg.get("id"),
+                    "kind": kind_up,
+                    "summary": str(args.summary or "").strip()[:180],
+                    "created_at": msg.get("created_at") or storage.now_iso(),
+                    "created_ts": time.time(),
+                }
+                cbs_to[from_id] = cb_entry
+                tn["pending_callback"] = next(iter(cbs_to.values()), None)
+                tn["updated_at"] = storage.now_iso()
+                cb_holder["registered"] = True
+            return cur_reg
+
+        try:
+            storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate_callbacks)
+        except PermissionError:
+            pass
+    msg["callback_registered"] = cb_holder["registered"]
+    msg["callback_fulfilled"] = cb_holder["fulfilled"]
     msg["can_use_send_message"] = same_project
     msg["wakeup_required"] = not same_project
     msg["wakeup_link"] = wakeup_link

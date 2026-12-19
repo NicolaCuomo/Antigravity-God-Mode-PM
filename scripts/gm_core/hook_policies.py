@@ -497,6 +497,11 @@ def handle_pre_invocation(payload: dict) -> dict:
     soft_c = int(tree.get("soft_compacts") or 2)
     max_c = int(tree.get("max_compacts") or 3)
 
+    if not is_mid_turn:
+        cb_banner = _format_pending_callbacks_section(reg, node)
+        if cb_banner:
+            sections.append(cb_banner)
+
     if str(node.get("role") or "").strip().lower() in _ORCH_ROLES:
         alerts = reg_lib.get_active_alerts(reg, root_chat_id=root_id)
         alert_ids = {str(a.get("chat_id") or "") for a in alerts if a.get("chat_id")}
@@ -1714,6 +1719,46 @@ def handle_pre_tool_use(payload: dict) -> dict:
 
     return {"decision": "allow"}
 
+
+
+def _format_pending_callbacks_section(reg: dict, node: dict) -> str:
+    """Formats single-shot [God Mode Callback Required] banner when unfulfilled return receipts exist on node."""
+    cbs = node.get("pending_callbacks")
+    if not isinstance(cbs, dict) or not cbs:
+        single = node.get("pending_callback")
+        if isinstance(single, dict) and single.get("reply_to_chat_id"):
+            cbs = {str(single["reply_to_chat_id"]): single}
+        else:
+            return ""
+    nodes = reg.get("nodes") or {}
+    own_pid = str(node.get("project_id") or "").strip()
+    lines = ["[God Mode Callback Required] Single-shot return receipt pending when your assigned task completes:"]
+    for raw_caller, item in cbs.items():
+        if not isinstance(item, dict):
+            continue
+        caller_id = str(item.get("reply_to_chat_id") or raw_caller).strip()
+        if not caller_id:
+            continue
+        # Follow superseded_by chain if caller rolled over
+        visited = {caller_id}
+        cur_c = caller_id
+        while cur_c in nodes and isinstance(nodes[cur_c], dict) and nodes[cur_c].get("superseded_by"):
+            nxt = str(nodes[cur_c].get("superseded_by") or "").strip()
+            if not nxt or nxt in visited:
+                break
+            visited.add(nxt)
+            cur_c = nxt
+        c_node = nodes.get(cur_c) if isinstance(nodes.get(cur_c), dict) else {}
+        c_title = str(c_node.get("title") or item.get("reply_to_title") or cur_c[:8]).strip()
+        c_pid = str(c_node.get("project_id") or item.get("reply_to_project_id") or "").strip()
+        same_p = bool(own_pid and c_pid and own_pid == c_pid)
+        wake_sfx = f" AND call `send_message(Recipient='{cur_c}', Message='<outcome>')`" if same_p else ""
+        lines.append(
+            f"- Return receipt to [{c_title}](conversation://{cur_c}) (`{item.get('kind') or 'DIRECTIVE'}`: {item.get('summary') or ''}): "
+            f"run `god_mode.py bridge-send --to {cur_c} --kind REPORT --summary \"<outcome>\"`{wake_sfx}. "
+            "Single-shot only: sending REPORT closes this callback automatically (never ping-pong)."
+        )
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def _check_retired_node_and_successor(reg: dict | None, chat_id: str) -> tuple[bool, str]:

@@ -901,6 +901,8 @@ def cmd_done(args: argparse.Namespace) -> int:
             node["needs_human"]["ack"] = True
             node["needs_human"]["acked_at"] = storage.now_iso()
             node["needs_human"]["acked_ts"] = time.time()
+        node.pop("pending_callbacks", None)
+        node.pop("pending_callback", None)
         node["done_summary"] = full_summary
         node["updated_at"] = storage.now_iso()
         root_id = node.get("root_chat_id") or cid

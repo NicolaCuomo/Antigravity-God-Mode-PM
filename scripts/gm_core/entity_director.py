@@ -3477,3 +3477,274 @@ def cmd_hierarchy_audit(args: argparse.Namespace) -> int:
             print(f"  Remaining issues: {rep['remaining_issues_count']}")
     return 0 if (rep["status"] in ("OK", "REPAIRED")) else 1
 
+
+def run_stalled_radar(
+    *,
+    entity_id: str | None = None,
+    stale_minutes: float = 15.0,
+    include_live_api: bool = True,
+) -> dict[str, Any]:
+    """
+    Read-only <1s stalled projects radar (strictly Zero-Leak scoped when entity_id is provided):
+    (a) Active Regie/Directors/Reparti IDLE or dormant with unread bridge messages (unread_count > 0)
+    (b) Active entities without an active director_chat_id assigned
+    (c) Orphan active trees with entity_id missing/null
+    (d) Active workstreams already archived in Antigravity IDE or with unrotated HANDOVER.md ready
+    (e) Open pending_callbacks older than stale_minutes without reply
+    """
+    t0 = time.perf_counter()
+    reg = alerts_spool.overlay_spooled_alerts(
+        storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    )
+    storage.normalize_registry_schema(reg)
+    nodes = reg.get("nodes") or {}
+    trees = reg.get("trees") or {}
+    entities = reg.get("entities") or {}
+
+    raw_eid = str(entity_id or "").strip()
+    scoped_eid = ""
+    if raw_eid:
+        scoped_eid = raw_eid if raw_eid in entities else normalize_entity_id(raw_eid)
+        if scoped_eid not in entities:
+            raise ValueError(f"Entity '{raw_eid}' not found in registry.json.")
+
+    # Pre-fetch live IDE conversation states in 1 fast ListConversations call if available
+    live_by_cid: dict[str, dict[str, Any]] = {}
+    if include_live_api and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+        try:
+            page_tok = ""
+            seen_toks: set[str] = set()
+            for _ in range(10):
+                req_b: dict[str, Any] = {"pageSize": 100, "includeArchived": True}
+                if page_tok:
+                    req_b["pageToken"] = page_tok
+                resp = adapters._conv_rpc("ListConversations", req_b)
+                convs = resp.get("conversations") or []
+                for cv in convs:
+                    cid_cv = str(cv.get("id") or "").strip()
+                    if not cid_cv:
+                        continue
+                    ann = cv.get("annotations") or {}
+                    st_cv = cv.get("state") or {}
+                    live_by_cid[cid_cv] = {
+                        "archived": bool(ann.get("archived")),
+                        "run_state": str(st_cv.get("runState") or ""),
+                        "title": str(ann.get("title") or st_cv.get("summary") or ""),
+                    }
+                nxt = str(resp.get("nextPageToken") or "").strip()
+                if not nxt or not convs or nxt in seen_toks:
+                    break
+                seen_toks.add(nxt)
+                page_tok = nxt
+        except Exception:
+            pass
+
+    def _node_belongs_to_scope(cid: str, node: dict) -> bool:
+        if not scoped_eid:
+            return True
+        if str(node.get("entity_id") or "").strip() == scoped_eid:
+            return True
+        ent_s = entities.get(scoped_eid) or {}
+        if cid == str(ent_s.get("director_chat_id") or "").strip():
+            return True
+        r_id = str(node.get("root_chat_id") or cid).strip()
+        tr = trees.get(r_id) or {}
+        if str(tr.get("entity_id") or "").strip() == scoped_eid:
+            return True
+        if r_id in (ent_s.get("regia_roots") or []):
+            return True
+        return False
+
+    # (b) Entities missing an active director_chat_id
+    entities_missing_director: list[dict[str, Any]] = []
+    ent_iter = [(scoped_eid, entities[scoped_eid])] if scoped_eid else sorted(entities.items())
+    for eid, ent in ent_iter:
+        if not isinstance(ent, dict):
+            continue
+        dcid = str(ent.get("director_chat_id") or "").strip()
+        dnode = nodes.get(dcid) if dcid else None
+        d_dead = (
+            not dcid
+            or not isinstance(dnode, dict)
+            or bool(dnode.get("superseded_by"))
+            or str(dnode.get("status") or "").upper() in ("ARCHIVED", "DONE", "CLOSED")
+        )
+        if d_dead:
+            entities_missing_director.append({
+                "entity_id": eid,
+                "entity_name": ent.get("entity_name") or eid,
+                "isolation_tier": ent.get("isolation_tier") or "",
+                "director_chat_id": dcid or None,
+                "reason": "missing_director_chat_id" if not dcid else "director_archived_or_missing_node",
+            })
+
+    # (c) Orphan active trees with entity_id missing/null (Zero-Leak filtered if scoped_eid set)
+    orphan_active_trees: list[dict[str, Any]] = []
+    for rid, tr in sorted(trees.items()):
+        if not isinstance(tr, dict) or tr.get("status") == "CLOSED":
+            continue
+        if not tr.get("entity_id"):
+            matched_eid = _match_entity_for_tree(reg, rid, tr)
+            if scoped_eid and matched_eid != scoped_eid:
+                continue
+            orphan_active_trees.append({
+                "root_chat_id": rid,
+                "active_regia_id": tr.get("active_regia_id") or rid,
+                "project_title": tr.get("project_title") or rid[:8],
+                "matched_entity_id": matched_eid,
+            })
+
+    idle_with_unread: list[dict[str, Any]] = []
+    stale_workstreams: list[dict[str, Any]] = []
+    overdue_callbacks: list[dict[str, Any]] = []
+    now_ts = time.time()
+    stale_sec = max(0.0, float(stale_minutes) * 60.0)
+
+    for cid, node in sorted(nodes.items()):
+        if not isinstance(node, dict):
+            continue
+        st_up = str(node.get("status") or "ACTIVE").upper()
+        if st_up in ("ARCHIVED", "DONE", "CLOSED") or node.get("superseded_by"):
+            continue
+        r_id = str(node.get("root_chat_id") or cid).strip()
+        tr = trees.get(r_id) if isinstance(trees.get(r_id), dict) else {}
+        if tr.get("status") == "CLOSED":
+            continue
+        if not _node_belongs_to_scope(cid, node):
+            continue
+
+        title = str(node.get("title") or cid[:8]).strip()
+        role = str(node.get("role") or "cantiere").strip()
+        live_info = live_by_cid.get(cid)
+        if live_info is None and include_live_api and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+            live_info = adapters._resolve_live_conversation_info(cid)
+
+        # (a) Active chats IDLE/dormant with unread bridge messages
+        unread_msgs = bridge_locks.peek_unread_bridge_messages(cid)
+        if unread_msgs:
+            act = bridge_locks.evaluate_chat_activity(node, live_info=live_info)
+            if act.get("execution_state") != "running":
+                idle_with_unread.append({
+                    "chat_id": cid,
+                    "title": title,
+                    "markdown_link": _safe_markdown_link(title, cid),
+                    "role": role,
+                    "unread_count": len(unread_msgs),
+                    "execution_state": act.get("execution_state"),
+                    "oldest_unread_kind": unread_msgs[0].get("kind"),
+                    "oldest_unread_from": unread_msgs[0].get("from_chat_id"),
+                    "oldest_unread_summary": str(unread_msgs[0].get("summary") or "")[:140],
+                })
+
+        # (d) Active workstream already archived in IDE or with unrotated HANDOVER ready
+        if isinstance(live_info, dict) and live_info.get("archived"):
+            stale_workstreams.append({
+                "chat_id": cid,
+                "title": title,
+                "markdown_link": _safe_markdown_link(title, cid),
+                "role": role,
+                "reason": "archived_in_ide_but_active_in_registry",
+            })
+        else:
+            ho_path = str(node.get("handover_path") or "").strip()
+            if not ho_path and role.lower() in naming.ORCHESTRATOR_ROLES:
+                sdir = str(node.get("state_dir") or tr.get("state_dir") or "").strip()
+                if sdir:
+                    cand_ho = os.path.join(sdir, "HANDOVER_0_orchestrator.md")
+                    if os.path.isfile(cand_ho):
+                        ho_path = cand_ho
+            if ho_path and os.path.isfile(ho_path):
+                try:
+                    ho_size = os.path.getsize(ho_path)
+                    ho_mtime = os.path.getmtime(ho_path)
+                except OSError:
+                    ho_size = 0
+                    ho_mtime = 0.0
+                created_ts = storage._parse_iso_ts(node.get("created_at")) or 0.0
+                comp_n = int(node.get("compactions") or 0)
+                pct_n = node.get("memory_pct")
+                health = naming.evaluate_chat_health(
+                    comp_n,
+                    pct_n,
+                    int(tr.get("soft_compacts") or 2),
+                    int(tr.get("max_compacts") or 3),
+                    domain=str(node.get("domain") or "custom"),
+                )
+                if ho_size > 40 and ((created_ts > 0.0 and ho_mtime > created_ts + 2.0) or health == "ROLLOVER_NOW"):
+                    stale_workstreams.append({
+                        "chat_id": cid,
+                        "title": title,
+                        "markdown_link": _safe_markdown_link(title, cid),
+                        "role": role,
+                        "reason": "handover_ready_unrotated",
+                        "handover_path": ho_path,
+                    })
+
+        # (e) Overdue pending_callbacks
+        cbs = node.get("pending_callbacks")
+        if not isinstance(cbs, dict) and isinstance(node.get("pending_callback"), dict):
+            single_cb = node["pending_callback"]
+            if single_cb.get("reply_to_chat_id"):
+                cbs = {str(single_cb["reply_to_chat_id"]): single_cb}
+        if isinstance(cbs, dict):
+            for caller_k, cb in cbs.items():
+                if not isinstance(cb, dict):
+                    continue
+                cb_ts = float(cb.get("created_ts") or 0.0) or (storage._parse_iso_ts(cb.get("created_at")) or 0.0)
+                age_sec = max(0.0, now_ts - cb_ts) if cb_ts > 0.0 else 0.0
+                if age_sec >= stale_sec:
+                    overdue_callbacks.append({
+                        "chat_id": cid,
+                        "title": title,
+                        "markdown_link": _safe_markdown_link(title, cid),
+                        "reply_to_chat_id": cb.get("reply_to_chat_id") or caller_k,
+                        "reply_to_title": cb.get("reply_to_title") or caller_k[:8],
+                        "kind": cb.get("kind") or "DIRECTIVE",
+                        "age_minutes": round(age_sec / 60.0, 1),
+                        "summary": str(cb.get("summary") or "")[:140],
+                    })
+
+    total_findings = (
+        len(idle_with_unread)
+        + len(entities_missing_director)
+        + len(orphan_active_trees)
+        + len(stale_workstreams)
+        + len(overdue_callbacks)
+    )
+    return {
+        "status": "OK" if total_findings == 0 else "STALLS_DETECTED",
+        "entity_filter": scoped_eid or None,
+        "stale_minutes_threshold": stale_minutes,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "total_findings": total_findings,
+        "idle_with_unread_inbox": idle_with_unread,
+        "entities_missing_director": entities_missing_director,
+        "orphan_active_trees_missing_entity": orphan_active_trees,
+        "stale_active_workstreams": stale_workstreams,
+        "overdue_pending_callbacks": overdue_callbacks,
+    }
+
+
+def cmd_stalled_radar(args: argparse.Namespace) -> int:
+    rep = run_stalled_radar(
+        entity_id=getattr(args, "entity_id", None),
+        stale_minutes=float(getattr(args, "stale_minutes", 15.0)),
+        include_live_api=not bool(getattr(args, "no_live_api", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        return 0
+    scope_lbl = f"entity={rep['entity_filter']}" if rep["entity_filter"] else "all"
+    print(f"God Mode Stalled Radar [{rep['status']}] ({scope_lbl}, {rep['elapsed_ms']} ms, findings={rep['total_findings']})")
+    for item in rep["idle_with_unread_inbox"]:
+        print(f"  - [UNREAD_IDLE] {item['markdown_link']} ({item['unread_count']} unread, state={item['execution_state']}): {item['oldest_unread_summary']}")
+    for item in rep["entities_missing_director"]:
+        print(f"  - [NO_DIRECTOR] {item['entity_name']} ({item['entity_id']}): {item['reason']}")
+    for item in rep["orphan_active_trees_missing_entity"]:
+        print(f"  - [ORPHAN_TREE] {item['project_title']} (root={item['root_chat_id'][:8]}, matched_entity={item['matched_entity_id']})")
+    for item in rep["stale_active_workstreams"]:
+        print(f"  - [STALE_ACTIVE] {item['markdown_link']}: {item['reason']}")
+    for item in rep["overdue_pending_callbacks"]:
+        print(f"  - [OVERDUE_CALLBACK] {item['markdown_link']} -> {item['reply_to_title']} ({item['age_minutes']}m): {item['summary']}")
+    return 0
+
