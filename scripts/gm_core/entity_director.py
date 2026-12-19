@@ -3508,36 +3508,25 @@ def run_stalled_radar(
         if scoped_eid not in entities:
             raise ValueError(f"Entity '{raw_eid}' not found in registry.json.")
 
-    # Pre-fetch live IDE conversation states in 1 fast ListConversations call if available
-    live_by_cid: dict[str, dict[str, Any]] = {}
-    if include_live_api and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+    # Fast <200ms live IDE check: 1 unarchived page (pageSize=100) + targeted GetConversation ONLY for scoped active nodes missing from it
+    unarchived_live_by_cid: dict[str, dict[str, Any]] = {}
+    live_rpc_enabled = bool(include_live_api and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+    if live_rpc_enabled:
         try:
-            page_tok = ""
-            seen_toks: set[str] = set()
-            for _ in range(10):
-                req_b: dict[str, Any] = {"pageSize": 100, "includeArchived": True}
-                if page_tok:
-                    req_b["pageToken"] = page_tok
-                resp = adapters._conv_rpc("ListConversations", req_b)
-                convs = resp.get("conversations") or []
-                for cv in convs:
-                    cid_cv = str(cv.get("id") or "").strip()
-                    if not cid_cv:
-                        continue
-                    ann = cv.get("annotations") or {}
-                    st_cv = cv.get("state") or {}
-                    live_by_cid[cid_cv] = {
-                        "archived": bool(ann.get("archived")),
-                        "run_state": str(st_cv.get("runState") or ""),
-                        "title": str(ann.get("title") or st_cv.get("summary") or ""),
-                    }
-                nxt = str(resp.get("nextPageToken") or "").strip()
-                if not nxt or not convs or nxt in seen_toks:
-                    break
-                seen_toks.add(nxt)
-                page_tok = nxt
+            resp = adapters._conv_rpc("ListConversations", {"pageSize": 100, "includeArchived": False})
+            for cv in (resp.get("conversations") or []):
+                cid_cv = str(cv.get("id") or "").strip()
+                if not cid_cv:
+                    continue
+                ann = cv.get("annotations") or {}
+                st_cv = cv.get("state") or {}
+                unarchived_live_by_cid[cid_cv] = {
+                    "archived": bool(ann.get("archived")),
+                    "run_state": str(st_cv.get("runState") or ""),
+                    "title": str(ann.get("title") or st_cv.get("summary") or ""),
+                }
         except Exception:
-            pass
+            live_rpc_enabled = False
 
     def _node_belongs_to_scope(cid: str, node: dict) -> bool:
         if not scoped_eid:
@@ -3615,8 +3604,8 @@ def run_stalled_radar(
 
         title = str(node.get("title") or cid[:8]).strip()
         role = str(node.get("role") or "cantiere").strip()
-        live_info = live_by_cid.get(cid)
-        if live_info is None and include_live_api and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+        live_info = unarchived_live_by_cid.get(cid)
+        if live_info is None and live_rpc_enabled:
             live_info = adapters._resolve_live_conversation_info(cid)
 
         # (a) Active chats IDLE/dormant with unread bridge messages
@@ -3661,6 +3650,19 @@ def run_stalled_radar(
                     ho_size = 0
                     ho_mtime = 0.0
                 created_ts = storage._parse_iso_ts(node.get("created_at")) or 0.0
+                # Determine when THIS specific chat window opened (ignoring inherited tree root created_at on P2+ rooms)
+                own_start_ts = created_ts
+                tr_p = adapters.get_transcript_path(cid)
+                if tr_p and os.path.isfile(tr_p):
+                    try:
+                        with open(tr_p, "r", encoding="utf-8", errors="ignore") as tfp:
+                            first_ln = tfp.readline(8192)
+                        if first_ln:
+                            first_ts = storage._parse_iso_ts(json.loads(first_ln).get("created_at"))
+                            if first_ts and first_ts > own_start_ts:
+                                own_start_ts = first_ts
+                    except Exception:
+                        pass
                 comp_n = int(node.get("compactions") or 0)
                 pct_n = node.get("memory_pct")
                 health = naming.evaluate_chat_health(
@@ -3670,7 +3672,7 @@ def run_stalled_radar(
                     int(tr.get("max_compacts") or 3),
                     domain=str(node.get("domain") or "custom"),
                 )
-                if ho_size > 40 and ((created_ts > 0.0 and ho_mtime > created_ts + 2.0) or health == "ROLLOVER_NOW"):
+                if ho_size > 40 and ((own_start_ts > 0.0 and ho_mtime > own_start_ts + 2.0) or health == "ROLLOVER_NOW"):
                     stale_workstreams.append({
                         "chat_id": cid,
                         "title": title,
