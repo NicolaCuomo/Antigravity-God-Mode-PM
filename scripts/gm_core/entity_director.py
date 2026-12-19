@@ -2614,7 +2614,7 @@ def _resolve_live_successor(nodes: dict, start_id: str, root_id: str) -> str | N
 
 
 def _match_entity_for_tree(reg: dict, root_id: str, tree: dict) -> str | None:
-    """Finds an entity matching root_id by regia_roots, canonical repo_key, or shared project_id."""
+    """Finds an entity matching root_id ONLY by regia_roots or canonical repo_key (Zero-Leak: never project_id)."""
     entities = reg.get("entities") or {}
     trees = reg.get("trees") or {}
     for eid, ent in entities.items():
@@ -2622,7 +2622,8 @@ def _match_entity_for_tree(reg: dict, root_id: str, tree: dict) -> str | None:
             return eid
     t_ws = storage.normalize_path(str(tree.get("workspace_path") or ""))
     t_rk = resolve_canonical_repo_key(t_ws) if t_ws else ""
-    t_pid = str(tree.get("project_id") or "").strip()
+    if not t_rk:
+        return None
     for eid, ent in entities.items():
         if not isinstance(ent, dict):
             continue
@@ -2630,9 +2631,7 @@ def _match_entity_for_tree(reg: dict, root_id: str, tree: dict) -> str | None:
             rt = trees.get(rr) or {}
             r_ws = storage.normalize_path(str(rt.get("workspace_path") or ""))
             r_rk = resolve_canonical_repo_key(r_ws) if r_ws else ""
-            if t_rk and r_rk and t_rk == r_rk:
-                return eid
-            if t_pid and rt.get("project_id") == t_pid:
+            if r_rk and t_rk == r_rk:
                 return eid
     return None
 
@@ -2711,15 +2710,18 @@ def run_hierarchy_audit(
                 "matched_entity_id": _match_entity_for_tree(reg, str(rec.get("root_chat_id") or ""), trees.get(str(rec.get("root_chat_id") or "")) or {}),
             })
 
+    rr_roots = {str(rec.get("root_chat_id") or "").strip() for rec in release_regias.values() if isinstance(rec, dict) and rec.get("status") != "CLOSED"}
     for root_id, tree in trees.items():
         if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
             continue
         if not tree.get("entity_id") and entities:
-            issues.append({
-                "kind": "unlinked_tree_entity",
-                "root_chat_id": root_id,
-                "matched_entity_id": _match_entity_for_tree(reg, root_id, tree),
-            })
+            matched_eid = _match_entity_for_tree(reg, root_id, tree)
+            if matched_eid or root_id in rr_roots:
+                issues.append({
+                    "kind": "unlinked_tree_entity",
+                    "root_chat_id": root_id,
+                    "matched_entity_id": matched_eid,
+                })
 
     # 4. Orphaned twin R2 windows (GOD_MODE_STATE.json NOT_IN_REGISTRY, pending_self_rollover, duplicate active regia nodes, live LS orphans)
     state_files = _discover_state_files(reg, extra_state_dirs=extra_state_dirs)
