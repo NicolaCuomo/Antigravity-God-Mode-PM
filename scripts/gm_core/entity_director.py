@@ -910,8 +910,11 @@ def get_entity_peer_context(reg: dict, root_chat_id: str) -> dict[str, Any] | No
             }
 
     sister_regie: list[dict[str, Any]] = []
+    seen_sister_cids: set[str] = set()
     for s_root in entity.get("regia_roots") or []:
         if s_root == root_chat_id:
+            continue
+        if dir_cid and s_root == dir_cid:
             continue
         s_tree = trees.get(s_root)
         if not isinstance(s_tree, dict) or s_tree.get("status") == "CLOSED":
@@ -919,10 +922,15 @@ def get_entity_peer_context(reg: dict, root_chat_id: str) -> dict[str, Any] | No
         if s_tree.get("entity_id") != entity_id:
             continue
         s_cid = str(s_tree.get("active_regia_id") or s_root).strip()
+        if not s_cid or s_cid == root_chat_id or (dir_cid and s_cid == dir_cid) or s_cid in seen_sister_cids:
+            continue
         s_node = nodes.get(s_cid) or {}
+        if str(s_node.get("role") or "").strip().lower() in naming.DIRECTOR_ROLES:
+            continue
         s_status = str(s_node.get("status") or "ACTIVE")
         if s_status in ("DONE", "ARCHIVED"):
             continue
+        seen_sister_cids.add(s_cid)
         s_role = "release_regia" if is_root_active_release_regia(reg, s_root) else "regia"
         s_title = str(
             s_node.get("title")
@@ -1336,9 +1344,12 @@ def cmd_director_init(args: argparse.Namespace) -> int:
             if prev_dir_cid not in prev_dir_ids:
                 prev_dir_ids.append(prev_dir_cid)
             if isinstance(nodes.get(prev_dir_cid), dict):
+                nodes[prev_dir_cid].setdefault("original_title", nodes[prev_dir_cid].get("title") or "")
                 nodes[prev_dir_cid]["superseded_by"] = eff_dir_cid
                 nodes[prev_dir_cid]["status"] = "ARCHIVED"
+                nodes[prev_dir_cid]["title"] = naming.format_archived_node_title(nodes[prev_dir_cid])
                 nodes[prev_dir_cid]["updated_at"] = ts
+                result_holder["superseded_director"] = (prev_dir_cid, nodes[prev_dir_cid]["title"])
 
         entity = {
             "entity_id": entity_id,
@@ -1427,6 +1438,15 @@ def cmd_director_init(args: argparse.Namespace) -> int:
     write_protected_repos_snapshot(updated)
     for sdir, eid in synced_state_dirs:
         _sync_state_file_entity_id(sdir, eid)
+    if result_holder.get("superseded_director") and os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+        sup_id, sup_title = result_holder["superseded_director"]
+        try:
+            adapters._conv_rpc("UpdateConversation", {
+                "conversationId": sup_id,
+                "annotations": {"title": sup_title, "archived": True, "pinned": False},
+            })
+        except Exception:
+            pass
 
     out = {
         "status": "DIRECTOR_INITIALIZED",
@@ -1699,25 +1719,37 @@ def cmd_convoy_create(args: argparse.Namespace) -> int:
         msg_parts.append(f"Step: {cv['step_note']}")
     if cv["mission_goal"]:
         msg_parts.append(f"Goal: {cv['mission_goal']}")
+    cv_summary = " | ".join(msg_parts)
     bridge_msg = bridge_locks.write_bridge_message(
         from_chat_id=holder["from_chat_id"],
         from_project_id=holder["from_project_id"],
         to_chat_id=holder["to_chat_id"],
         to_project_id=holder["to_project_id"],
         kind="DISPATCH",
-        summary=" | ".join(msg_parts),
+        summary=cv_summary,
         artifact_paths=cv["artifact_paths"],
         hop_count=0,
     )
-
+    same_proj = bool(
+        holder["from_project_id"]
+        and holder["to_project_id"]
+        and holder["from_project_id"] == holder["to_project_id"]
+    )
     out = {
         "status": "CONVOY_CREATED",
         "convoy_id": cv["convoy_id"],
         "convoy": cv,
         "dispatched_to_chat_id": holder["to_chat_id"],
+        "same_project": same_proj,
+        "delivery_mode": "bridge_queued_call_send_message_now" if same_proj else "bridge_on_next_turn",
         "bridge_message_id": bridge_msg.get("id"),
         "bridge_message": bridge_msg,
     }
+    if same_proj:
+        safe_cv_sum = cv_summary.replace("'", "\\'")
+        out["immediate_action"] = (
+            f"CALL send_message(Recipient='{holder['to_chat_id']}', Message='{safe_cv_sum}') NOW to deliver and wake up the chat live"
+        )
     print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -1803,6 +1835,18 @@ def cmd_convoy_advance(args: argparse.Namespace) -> int:
         "reported_back": bool(bridge_msg),
     }
     if bridge_msg:
+        same_proj_back = bool(
+            holder.get("to_project_id")
+            and holder.get("from_project_id")
+            and holder["to_project_id"] == holder["from_project_id"]
+        )
+        out["same_project"] = same_proj_back
+        out["delivery_mode"] = "bridge_queued_call_send_message_now" if same_proj_back else "bridge_on_next_turn"
+        if same_proj_back:
+            safe_rep = str(bridge_msg.get("summary") or "").replace("'", "\\'")
+            out["immediate_action"] = (
+                f"CALL send_message(Recipient='{holder['from_chat_id']}', Message='{safe_rep}') NOW to deliver and wake up the chat live"
+            )
         out["reported_to_chat_id"] = holder["from_chat_id"]
         out["bridge_message_id"] = bridge_msg.get("id")
         out["bridge_message"] = bridge_msg
@@ -2117,8 +2161,9 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
             raise ValueError(
                 f"Release Regia already active for this platform: {ex_link} "
                 f"(root={ex_rec.get('root_chat_id')}, platform_key={ex_key}{ov_sfx}). "
-                f"Do NOT create a duplicate deploy Orchestrator; hand off changes via "
-                f"'god_mode.py bridge-send --to {ex_active} --kind HANDOFF --summary ...' or pass --force to reassign."
+                f"Do NOT create a duplicate deploy Orchestrator; wake up the active Release Regia live on the same project via "
+                f"\"send_message(Recipient='{ex_active}', Message='<delta>')\" (pairing 'god_mode.py bridge-send --to {ex_active} --kind HANDOFF --summary ...' "
+                f"for --ports-manifest/--deploy-order metadata or cross-project queues) or pass --force to reassign."
             )
 
         for k in same_root_keys:
@@ -2305,7 +2350,7 @@ def cmd_director_rollover(args: argparse.Namespace) -> int:
     handover_path = os.path.abspath(os.path.expanduser(str(getattr(args, "handover", None) or "").strip()))
     hdoc.verify_handover_non_empty(handover_path)
     reason = str(getattr(args, "reason", "") or "Director context rollover").strip()
-    archive_old = bool(getattr(args, "archive_old", False))
+    archive_old = bool(getattr(args, "archive_old", True))
     explicit_model = str(getattr(args, "model", None) or "").strip()
 
     reg_before = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
@@ -2430,9 +2475,12 @@ def cmd_director_rollover(args: argparse.Namespace) -> int:
 
         old_n = nodes.get(old_id) if old_id else None
         if isinstance(old_n, dict):
+            old_n.setdefault("original_title", old_n.get("title") or "")
             old_n["superseded_by"] = new_id
             old_n["status"] = "ARCHIVED"
+            old_n["title"] = naming.format_archived_node_title(old_n)
             old_n["updated_at"] = ts
+            holder["old_archived_title"] = old_n["title"]
 
         prev_chat_list = list((old_n or {}).get("previous_chat_ids") or [])
         if old_id and old_id not in prev_chat_list:
@@ -2514,10 +2562,17 @@ def cmd_director_rollover(args: argparse.Namespace) -> int:
     archived_old = False
     archive_warning = None
     if archive_old and old_id:
+        old_arch_title = holder.get("old_archived_title") or naming.format_archived_chat_title(
+            old_node.get("title") or entity_name,
+            project_title=entity_name,
+            project_tag=entity_tag,
+            role="director",
+            generation=int(old_node.get("generation") or 1),
+        )
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": old_id,
-                "annotations": {"archived": True, "pinned": False},
+                "annotations": {"title": old_arch_title, "archived": True, "pinned": False},
             })
             archived_old = True
         except Exception as exc:
@@ -2634,6 +2689,120 @@ def _match_entity_for_tree(reg: dict, root_id: str, tree: dict) -> str | None:
             if r_rk and t_rk == r_rk:
                 return eid
     return None
+
+
+_MANUAL_ROLLOVER_PROMPT_RX = re.compile(
+    r"\[GOD\s+MODE\s+ROLLOVER(?:\s+(?P<role_kw>ORCHESTRATOR|DIRECTOR))?(?:\s+R(?P<gen>\d+))?\]",
+    re.IGNORECASE,
+)
+_HANDOVER_FILE_RX = re.compile(r"HANDOVER_(?P<idx>\d+)_(?P<slug>[A-Za-z0-9_-]+)\.md")
+
+
+def _scan_manual_rollover_transcripts(reg: dict, seen_orch_states: list[tuple[str, dict]]) -> list[dict[str, Any]]:
+    """Read-only scan of initial transcript records in BRAIN_DIR (when same_scope) for unregistered [GOD MODE ROLLOVER ...] chats."""
+    if not (cfg.BRAIN_DIR and os.path.isdir(cfg.BRAIN_DIR)):
+        return []
+    rt_norm = os.path.abspath(cfg.RUNTIME_DIR)
+    br_norm = os.path.abspath(cfg.BRAIN_DIR)
+    home_gemini = os.path.abspath(os.path.expanduser("~/.gemini"))
+    same_scope = rt_norm.startswith(home_gemini) == br_norm.startswith(home_gemini)
+    if not same_scope:
+        return []
+
+    nodes = reg.get("nodes") or {}
+    trees = reg.get("trees") or {}
+    active_state_map: dict[str, str] = {}
+    for rid, t in trees.items():
+        if isinstance(t, dict) and t.get("status") != "CLOSED" and t.get("state_dir"):
+            s_abs = os.path.normpath(os.path.abspath(os.path.expanduser(str(t["state_dir"]))))
+            active_state_map[s_abs] = rid
+            try:
+                active_state_map[os.path.normpath(os.path.realpath(s_abs))] = rid
+            except OSError:
+                pass
+    for sf, st in seen_orch_states:
+        if isinstance(st, dict) and st.get("status") != "CLOSED":
+            rid = str(st.get("root_orchestrator_id") or st.get("orchestrator_id") or "").strip()
+            if rid:
+                s_abs = os.path.normpath(os.path.dirname(os.path.abspath(sf)))
+                active_state_map.setdefault(s_abs, rid)
+                try:
+                    active_state_map.setdefault(os.path.normpath(os.path.realpath(s_abs)), rid)
+                except OSError:
+                    pass
+    if not active_state_map:
+        return []
+
+    state_keys_sorted = sorted(active_state_map.keys(), key=len, reverse=True)
+    detected: list[dict[str, Any]] = []
+    try:
+        chat_dirs = sorted(os.listdir(cfg.BRAIN_DIR))
+    except OSError:
+        return []
+
+    for chat_dir in chat_dirs:
+        if not chat_dir or chat_dir.startswith(".") or chat_dir in nodes:
+            continue
+        tpath = os.path.join(cfg.BRAIN_DIR, chat_dir, ".system_generated", "logs", "transcript.jsonl")
+        if not os.path.isfile(tpath):
+            continue
+        head_lines: list[str] = []
+        try:
+            with open(tpath, "r", encoding="utf-8", errors="ignore") as fp:
+                for _ in range(5):
+                    ln = fp.readline(16384)
+                    if not ln:
+                        break
+                    head_lines.append(ln)
+        except OSError:
+            continue
+        if not head_lines:
+            continue
+        joined = "\n".join(head_lines)
+        if "GOD MODE ROLLOVER" not in joined.upper():
+            continue
+
+        first_user_txt = ""
+        for raw_ln in head_lines:
+            try:
+                rec = json.loads(raw_ln)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("type") == "USER_INPUT":
+                first_user_txt = str(rec.get("content") or "")
+                break
+        probe_txt = first_user_txt or joined
+        m_ro = _MANUAL_ROLLOVER_PROMPT_RX.search(probe_txt)
+        if not m_ro:
+            continue
+
+        matched_sdir = ""
+        matched_root = ""
+        for s_cand in state_keys_sorted:
+            if s_cand and s_cand in probe_txt:
+                matched_sdir = s_cand
+                matched_root = active_state_map[s_cand]
+                break
+        if not matched_root:
+            continue
+
+        role_kw = (m_ro.group("role_kw") or "").strip().upper()
+        gen_num = int(m_ro.group("gen") or 2)
+        m_hf = _HANDOVER_FILE_RX.search(probe_txt)
+        h_idx = int(m_hf.group("idx")) if m_hf else 0
+        h_slug = str(m_hf.group("slug") or "") if m_hf else ""
+        is_orch = role_kw == "ORCHESTRATOR" or (m_hf is not None and h_idx == 0 and h_slug.lower() == "orchestrator")
+        detected.append({
+            "kind": "orphan_rollover_twin",
+            "reason": "manual_transcript_rollover_not_in_registry",
+            "chat_id": chat_dir,
+            "root_chat_id": matched_root,
+            "state_dir": matched_sdir,
+            "rollover_role": "orchestrator" if is_orch else "child",
+            "generation": gen_num,
+            "slug": "regia" if is_orch else h_slug,
+        })
+    return detected
 
 
 def run_hierarchy_audit(
@@ -2764,6 +2933,9 @@ def run_hierarchy_audit(
                 "chat_ids": sorted(cids),
             })
 
+    manual_ro_issues = _scan_manual_rollover_transcripts(reg, seen_orch_states)
+    issues.extend(manual_ro_issues)
+
     if include_live_api:
         try:
             resp = adapters._conv_rpc("ListConversations", {})
@@ -2810,6 +2982,18 @@ def run_hierarchy_audit(
                 "active_director_chat_id": cur_dir,
             })
 
+    # 6. Unprefixed archived/superseded chat titles (still matching active DIRETTORE / REGIA / RILASCI / Reparto search)
+    for cid, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if node.get("status") == "ARCHIVED" or node.get("superseded_by"):
+            if not naming.is_archived_chat_title(node.get("title")):
+                issues.append({
+                    "kind": "unprefixed_archived_title",
+                    "chat_id": cid,
+                    "current_title": node.get("title") or "",
+                })
+
     if not apply:
         return {
             "status": "OK" if not issues else "ISSUES_FOUND",
@@ -2822,6 +3006,8 @@ def run_hierarchy_audit(
 
     # Apply repairs atomically
     state_entity_syncs: list[tuple[str, str]] = []
+    manual_orch_state_syncs: list[tuple[str, str, str, str]] = []
+    archived_title_syncs: list[tuple[str, str]] = []
     child_notifications: list[tuple[str, str, str, str, str]] = []
 
     for sf, st in seen_orch_states:
@@ -2843,6 +3029,158 @@ def run_hierarchy_audit(
         c_trees = cur.setdefault("trees", {})
         c_entities = cur.setdefault("entities", {})
         ts = storage.now_iso()
+
+        # Register manual transcript rollover windows discovered in BRAIN_DIR
+        for m_iss in manual_ro_issues:
+            m_cid = str(m_iss.get("chat_id") or "").strip()
+            m_root = str(m_iss.get("root_chat_id") or "").strip()
+            if not m_cid or m_cid in c_nodes or m_root not in c_trees:
+                continue
+            m_tree = c_trees[m_root]
+            m_gen = int(m_iss.get("generation") or 2)
+            m_is_orch = m_iss.get("rollover_role") == "orchestrator"
+            is_rel_tree = is_root_active_release_regia(cur, m_root)
+            if m_is_orch:
+                cur_aid = str(m_tree.get("active_regia_id") or m_root).strip()
+                cur_anode = c_nodes.get(cur_aid) if isinstance(c_nodes.get(cur_aid), dict) else None
+                cur_gen = int((cur_anode or {}).get("generation") or 1)
+                cur_dead = (
+                    cur_anode is None
+                    or cur_anode.get("status") in ("ARCHIVED", "DONE")
+                    or bool(cur_anode.get("superseded_by"))
+                )
+                base_node = cur_anode or c_nodes.get(m_root) or {}
+                orch_role_fmt = "release_regia" if is_rel_tree else "regia"
+                proj_t = str(m_tree.get("project_title") or base_node.get("project_name") or "Project")
+                proj_tag = str(m_tree.get("project_tag") or base_node.get("project_tag") or "")
+                fmt_t = naming.format_chat_title(
+                    proj_t,
+                    orch_role_fmt,
+                    "custom",
+                    proj_t,
+                    generation=m_gen,
+                    project_tag=proj_tag or None,
+                    seq_label="*0",
+                )
+                if cur_dead or m_gen > cur_gen:
+                    prev_cids = list(base_node.get("previous_chat_ids") or [])
+                    if cur_aid and cur_aid != m_cid and cur_aid not in prev_cids:
+                        prev_cids.append(cur_aid)
+                    c_nodes[m_cid] = {
+                        **base_node,
+                        "chat_id": m_cid,
+                        "root_chat_id": m_root,
+                        "parent_chat_id": None,
+                        "role": "regia",
+                        "slug": "regia",
+                        "seq_label": "*0",
+                        "title": fmt_t,
+                        "generation": m_gen,
+                        "previous_chat_ids": prev_cids,
+                        "superseded_by": None,
+                        "status": "ACTIVE",
+                        "updated_at": ts,
+                    }
+                    if isinstance(cur_anode, dict) and cur_aid != m_cid:
+                        cur_anode["superseded_by"] = m_cid
+                        cur_anode["status"] = "ARCHIVED"
+                        cur_anode["updated_at"] = ts
+                    m_tree["active_regia_id"] = m_cid
+                    m_tree["updated_at"] = ts
+                    if m_iss.get("state_dir"):
+                        manual_orch_state_syncs.append((str(m_iss["state_dir"]), cur_aid, m_cid, fmt_t))
+                    repairs.append({"kind": "promoted_manual_transcript_rollover", "chat_id": m_cid, "root_chat_id": m_root, "old_regia_id": cur_aid})
+                else:
+                    arch_twin_t = naming.format_archived_chat_title(
+                        fmt_t,
+                        project_title=proj_t,
+                        project_tag=proj_tag or None,
+                        role=orch_role_fmt,
+                        seq_label="*0",
+                        generation=m_gen,
+                    )
+                    c_nodes[m_cid] = {
+                        **base_node,
+                        "chat_id": m_cid,
+                        "root_chat_id": m_root,
+                        "parent_chat_id": None,
+                        "role": "regia",
+                        "slug": "regia",
+                        "seq_label": "*0",
+                        "original_title": fmt_t,
+                        "title": arch_twin_t,
+                        "generation": m_gen,
+                        "superseded_by": cur_aid,
+                        "status": "ARCHIVED",
+                        "updated_at": ts,
+                    }
+                    archived_title_syncs.append((m_cid, arch_twin_t))
+                    repairs.append({"kind": "archived_manual_transcript_twin", "chat_id": m_cid, "superseded_by": cur_aid})
+            else:
+                m_slug = str(m_iss.get("slug") or "child").strip()
+                sib_candidates = [
+                    n for n in c_nodes.values()
+                    if isinstance(n, dict)
+                    and n.get("root_chat_id") == m_root
+                    and str(n.get("slug") or "") == m_slug
+                    and not n.get("superseded_by")
+                    and n.get("status") not in ("ARCHIVED", "DONE")
+                ]
+                active_sib = sib_candidates[0] if sib_candidates else None
+                base_c = active_sib or {}
+                proj_t = str(m_tree.get("project_title") or base_c.get("project_name") or "Project")
+                proj_tag = str(m_tree.get("project_tag") or base_c.get("project_tag") or "")
+                seq_lbl = str(base_c.get("seq_label") or "*1")
+                parent_aid = str(m_tree.get("active_regia_id") or m_root)
+                if active_sib is not None and int(active_sib.get("generation") or 1) >= m_gen:
+                    arch_c_t = naming.format_archived_chat_title(
+                        base_c.get("title") or m_slug,
+                        project_title=proj_t,
+                        project_tag=proj_tag or None,
+                        role="figlio",
+                        seq_label=seq_lbl,
+                        generation=m_gen,
+                    )
+                    c_nodes[m_cid] = {
+                        **base_c,
+                        "chat_id": m_cid,
+                        "root_chat_id": m_root,
+                        "parent_chat_id": parent_aid,
+                        "role": str(base_c.get("role") or "cantiere"),
+                        "slug": m_slug,
+                        "seq_label": seq_lbl,
+                        "title": arch_c_t,
+                        "generation": m_gen,
+                        "superseded_by": str(active_sib.get("chat_id")),
+                        "status": "ARCHIVED",
+                        "updated_at": ts,
+                    }
+                    archived_title_syncs.append((m_cid, arch_c_t))
+                    repairs.append({"kind": "archived_manual_transcript_child_twin", "chat_id": m_cid, "superseded_by": active_sib.get("chat_id")})
+                else:
+                    fmt_c_t = naming.format_chat_title(
+                        proj_t, "figlio", str(base_c.get("domain") or "custom"), m_slug,
+                        generation=m_gen, project_tag=proj_tag or None, seq_label=seq_lbl,
+                    )
+                    c_nodes[m_cid] = {
+                        **base_c,
+                        "chat_id": m_cid,
+                        "root_chat_id": m_root,
+                        "parent_chat_id": parent_aid,
+                        "role": str(base_c.get("role") or "cantiere"),
+                        "slug": m_slug,
+                        "seq_label": seq_lbl,
+                        "title": fmt_c_t,
+                        "generation": m_gen,
+                        "superseded_by": None,
+                        "status": "ACTIVE",
+                        "updated_at": ts,
+                    }
+                    if active_sib is not None and active_sib.get("chat_id") != m_cid:
+                        active_sib["superseded_by"] = m_cid
+                        active_sib["status"] = "ARCHIVED"
+                        active_sib["updated_at"] = ts
+                    repairs.append({"kind": "promoted_manual_transcript_child_rollover", "chat_id": m_cid, "root_chat_id": m_root})
 
         # Repair Ghost Directors first
         for cid, node in list(c_nodes.items()):
@@ -2954,14 +3292,63 @@ def run_hierarchy_audit(
                         state_entity_syncs.append((str(tree["state_dir"]), matched_eid))
                     repairs.append({"kind": "linked_tree_to_entity", "root_chat_id": root_id, "entity_id": matched_eid})
 
+        # Backfill X ARCHIVIO / X ARCHIVED titles on all ARCHIVED or superseded nodes
+        for cid, node in c_nodes.items():
+            if not isinstance(node, dict):
+                continue
+            if node.get("status") == "ARCHIVED" or node.get("superseded_by"):
+                cur_t = str(node.get("title") or "")
+                if not naming.is_archived_chat_title(cur_t):
+                    r_id = str(node.get("root_chat_id") or "")
+                    is_rel_n = (
+                        str(node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES
+                        and is_root_active_release_regia(cur, r_id)
+                    )
+                    arch_t = naming.format_archived_node_title(node, c_trees.get(r_id), is_release_regia=is_rel_n)
+                    node.setdefault("original_title", cur_t)
+                    node["title"] = arch_t
+                    node["updated_at"] = ts
+                    archived_title_syncs.append((cid, arch_t))
+                    repairs.append({"kind": "renamed_archived_chat_title", "chat_id": cid, "title": arch_t})
+
         rebuild_protected_repos(cur)
         repairs.append({"kind": "rebuilt_release_regias_and_protected_repos"})
         return cur
 
     updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _repair_reg)
     write_protected_repos_snapshot(updated)
+    for sdir, old_oid, new_oid, new_otitle in manual_orch_state_syncs:
+        sf_p = os.path.join(sdir, "GOD_MODE_STATE.json")
+        st_obj = storage.read_json_safe(sf_p, {})
+        if isinstance(st_obj, dict) and st_obj:
+            prev_oids = list(st_obj.get("previous_orchestrator_ids") or [])
+            if old_oid and old_oid != new_oid and old_oid not in prev_oids:
+                prev_oids.append(old_oid)
+            st_obj["previous_orchestrator_ids"] = prev_oids
+            st_obj["orchestrator_id"] = new_oid
+            st_obj["regia_formatted_title"] = new_otitle
+            st_obj.pop("pending_self_rollover", None)
+            st_obj["updated_at"] = storage.now_iso()
+            storage.save_json_atomic(sf_p, st_obj)
+            try:
+                hdoc.write_master_map(st_obj)
+            except Exception:
+                pass
     for sdir, eid in state_entity_syncs:
         _sync_state_file_entity_id(sdir, eid)
+    if include_live_api:
+        seen_live_arch: set[str] = set()
+        for arch_cid, arch_title in archived_title_syncs:
+            if arch_cid in seen_live_arch:
+                continue
+            seen_live_arch.add(arch_cid)
+            try:
+                adapters._conv_rpc("UpdateConversation", {
+                    "conversationId": arch_cid,
+                    "annotations": {"title": arch_title, "archived": True, "pinned": False},
+                })
+            except Exception:
+                pass
     for from_cid, from_pid, to_cid, to_pid, gid in child_notifications:
         bridge_locks.write_bridge_message(
             from_chat_id=from_cid,

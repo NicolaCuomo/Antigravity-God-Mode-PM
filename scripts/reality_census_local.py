@@ -145,6 +145,33 @@ def _valid_port(raw_port: object) -> int | None:
     return None
 
 
+def _find_worktree_root_strict(path: str | None) -> str:
+    """Lockless Git worktree toplevel resolver (stops at `.git` file or directory without following commondir)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    try:
+        real_p = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
+    except OSError:
+        return ""
+    cur = real_p if os.path.isdir(real_p) else os.path.dirname(real_p)
+    while cur and not os.path.isdir(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return ""
+        cur = parent
+    walk = cur
+    for _ in range(16):
+        git_entry = os.path.join(walk, ".git")
+        if os.path.isdir(git_entry) or os.path.isfile(git_entry):
+            return os.path.normpath(os.path.realpath(walk))
+        parent = os.path.dirname(walk)
+        if parent == walk:
+            break
+        walk = parent
+    return ""
+
+
 def inspect_repo_cloud_and_ports(repo_dir: str) -> dict[str, Any]:
     """
     Read-only extraction of non-secret cloud targets, hosting sites, and local dev ports
@@ -152,8 +179,8 @@ def inspect_repo_cloud_and_ports(repo_dir: str) -> dict[str, Any]:
     NEVER reads .env / .env.local or prints secret values.
     """
     norm_dir = storage.normalize_path(repo_dir)
-    git_strict = hs._find_git_root_strict(norm_dir)
-    scan_dir = git_strict or norm_dir
+    wt_strict = _find_worktree_root_strict(norm_dir)
+    scan_dir = wt_strict or norm_dir
     repo_key = hs._fast_git_common_root(scan_dir)
 
     cloud_targets: set[str] = set()
@@ -344,7 +371,7 @@ def inspect_repo_cloud_and_ports(repo_dir: str) -> dict[str, Any]:
         "repo_path": scan_dir,
         "repo_name": os.path.basename(scan_dir),
         "repo_key": repo_key,
-        "is_git_repo": bool(git_strict),
+        "is_git_repo": bool(wt_strict),
         "cloud_targets": sorted(cloud_targets),
         "hosting_sites": sorted(hosting_sites),
         "local_ports": sorted(local_ports),
@@ -518,7 +545,7 @@ def inspect_blast_radius_and_history(repo_dir: str, target_files: list[str]) -> 
     if not target_files:
         return []
     norm_repo = storage.normalize_path(repo_dir)
-    wt_top = hs._find_git_root_strict(norm_repo) or norm_repo
+    wt_top = _find_worktree_root_strict(norm_repo) or norm_repo
     graph_inbound = _load_graphify_inbound_map(wt_top)
     has_graphify = os.path.isfile(os.path.join(wt_top, "graphify-out", "graph.json"))
     source_files = _collect_repo_source_files(wt_top)
@@ -670,7 +697,7 @@ def inspect_multichat_bridge_state(
 
     for rel_f in target_rels:
         for ch in active_chats:
-            ch_wt = hs._find_git_root_strict(ch["workspace_path"]) or ch["workspace_path"]
+            ch_wt = _find_worktree_root_strict(ch["workspace_path"]) or ch["workspace_path"]
             for raw_op in ch["owned_paths"]:
                 op_norm = storage.normalize_path(str(raw_op), base_dir=ch_wt)
                 try:

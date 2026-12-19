@@ -168,8 +168,12 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
 
         for old_regia in regia_prev:
             if old_regia in nodes:
+                nodes[old_regia].setdefault("original_title", nodes[old_regia].get("title") or "")
                 nodes[old_regia]["status"] = "ARCHIVED"
                 nodes[old_regia]["superseded_by"] = active_regia_id
+                nodes[old_regia]["title"] = naming.format_archived_node_title(
+                    nodes[old_regia], tree, is_release_regia=is_rel_regia
+                )
         for n_item in nodes.values():
             if n_item.get("root_chat_id") == root_id and n_item.get("parent_chat_id") in regia_prev:
                 n_item["parent_chat_id"] = active_regia_id
@@ -245,8 +249,10 @@ def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True)
             }
             for old_c in c.get("previous_chat_ids") or []:
                 if old_c in nodes:
+                    nodes[old_c].setdefault("original_title", nodes[old_c].get("title") or "")
                     nodes[old_c]["status"] = "ARCHIVED"
                     nodes[old_c]["superseded_by"] = cid
+                    nodes[old_c]["title"] = naming.format_archived_node_title(nodes[old_c], tree)
         from gm_core import entity_director
         entity_director.rebuild_protected_repos(reg, changes_out=regia_changes)
         return reg

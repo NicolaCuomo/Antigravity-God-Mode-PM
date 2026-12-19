@@ -560,10 +560,15 @@ def _execute_self_rollover(args: argparse.Namespace, state_path: str, state: dic
             f"Blocked archiving {old_id[:8]} because active child chats remain linked to it: {', '.join(unrelinked)}"
         )
     else:
+        old_arch_title = naming.format_archived_node_title(
+            (reg_after.get("nodes") or {}).get(old_id) or old_orch_node,
+            (reg_after.get("trees") or {}).get(root_id_state),
+            is_release_regia=is_rel_regia,
+        )
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": old_id,
-                "annotations": {"archived": True, "pinned": False},
+                "annotations": {"title": old_arch_title, "archived": True, "pinned": False},
             })
         except Exception as exc:
             archive_warning = str(exc)
@@ -735,10 +740,14 @@ def cmd_rollover(args: argparse.Namespace) -> int:
                     f"Blocked archiving {old_id[:8]} because active descendants remain linked to it: {', '.join(unrelinked_gc)}"
                 )
             else:
+                old_c_arch_title = naming.format_archived_node_title(
+                    (reg_after.get("nodes") or {}).get(old_id) or old_node,
+                    (reg_after.get("trees") or {}).get(state.get("root_orchestrator_id") or state.get("orchestrator_id") or ""),
+                )
                 try:
                     adapters._conv_rpc("UpdateConversation", {
                         "conversationId": old_id,
-                        "annotations": {"archived": True, "pinned": False},
+                        "annotations": {"title": old_c_arch_title, "archived": True, "pinned": False},
                     })
                 except Exception as exc:
                     archive_warning = str(exc)
@@ -877,7 +886,13 @@ def cmd_done(args: argparse.Namespace) -> int:
         node = nodes.get(cid)
         if not node:
             return reg
-        node["status"] = "ARCHIVED" if (args.archive and str(node.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES) else "DONE"
+        is_archiving_child = bool(args.archive and str(node.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES)
+        node["status"] = "ARCHIVED" if is_archiving_child else "DONE"
+        if is_archiving_child:
+            node.setdefault("original_title", node.get("title") or "")
+            node["title"] = naming.format_archived_node_title(
+                node, (reg.get("trees") or {}).get(node.get("root_chat_id") or cid)
+            )
         if node.get("needs_human"):
             node["needs_human"]["ack"] = True
             node["needs_human"]["acked_at"] = storage.now_iso()
@@ -919,7 +934,7 @@ def cmd_done(args: argparse.Namespace) -> int:
         try:
             adapters._conv_rpc("UpdateConversation", {
                 "conversationId": cid,
-                "annotations": {"archived": True, "pinned": False},
+                "annotations": {"title": info["title"], "archived": True, "pinned": False},
             })
             info["archived"] = True
         except Exception as exc:

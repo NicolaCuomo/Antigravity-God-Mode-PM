@@ -117,10 +117,22 @@ GREY_CHILD_CMD_RX = re.compile(
     r"|yarn\s+(?:add|install|remove|dlx)"
     r"|pip3?\s+install|uv\s+(?:pip|run|tool)"
     r"|brew\s+(?:install|upgrade|uninstall)|cargo\s+install"
-    r"|curl|wget|kubectl|sudo|xargs|eval|chmod|chown|ln|rsync"
+    r"|curl|wget|kubectl|sudo|eval|chmod|chown|ln|rsync"
     r")\b",
     re.IGNORECASE,
 )
+READONLY_XARGS_VERBS = frozenset({
+    "grep", "rg", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls", "stat", "file",
+})
+_XARGS_ARG_FLAGS = frozenset({
+    "-I", "-J", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R", "-S",
+    "--arg-file", "--delimiter", "--eof", "--max-args", "--max-lines",
+    "--max-procs", "--max-chars", "--replace",
+})
+_XARGS_NOARG_FLAGS = frozenset({
+    "-0", "-r", "-t", "-x", "-o",
+    "--null", "--no-run-if-empty", "--verbose", "--exit", "--open-tty",
+})
 SAFE_SEGMENT_READONLY_VERBS = frozenset({
     "ls", "cat", "head", "tail", "wc", "pwd", "which", "echo", "printf",
     "grep", "rg", "egrep", "fgrep", "find", "stat", "pytest",
@@ -3117,6 +3129,58 @@ def _has_unverified_inline_exec(cmd: str, cwd: str = "", ws_path: str = "", reg_
     return False
 
 
+def _is_readonly_xargs_segment(seg: list[str]) -> bool:
+    """Returns True ONLY when xargs invokes an explicit read-only inspection verb without mutative flags."""
+    if not seg or _normalize_cli_binary_name(seg[0]) != "xargs":
+        return False
+    idx = 1
+    n = len(seg)
+    while idx < n:
+        tok = seg[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if not tok.startswith("-") or tok == "-":
+            break
+        if tok in ("-p", "--interactive"):
+            return False
+        if tok in _XARGS_NOARG_FLAGS:
+            idx += 1
+            continue
+        if tok in _XARGS_ARG_FLAGS:
+            if idx + 1 >= n:
+                return False
+            idx += 2
+            continue
+        if tok.startswith("--") and "=" in tok:
+            opt_name = tok.split("=", 1)[0]
+            if opt_name in _XARGS_ARG_FLAGS:
+                idx += 1
+                continue
+            return False
+        # Glued short flags like -0r, -n20, -P4, -I{}
+        if len(tok) > 2 and not tok.startswith("--"):
+            short_two = tok[:2]
+            if short_two in ("-I", "-J", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R", "-S"):
+                idx += 1
+                continue
+            if all(f"-{ch}" in _XARGS_NOARG_FLAGS for ch in tok[1:]):
+                idx += 1
+                continue
+        return False
+
+    sub_seg = _strip_wrapper_tokens(seg[idx:])
+    if not sub_seg:
+        return False
+    target_verb = _normalize_cli_binary_name(sub_seg[0])
+    if target_verb not in READONLY_XARGS_VERBS:
+        return False
+    for arg in sub_seg[1:]:
+        if target_verb == "rg" and (arg in ("--pre", "--pre-glob") or arg.startswith(("--pre=", "--pre-glob="))):
+            return False
+    return True
+
+
 def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[str], artifact_dir: str, own_brain: str, handover_path: str) -> bool:
     """Returns False (escalating to native 'force_ask') only on genuinely indirect/grey or mutating child shell commands."""
     no_single_quotes, quotes_balanced = _strip_single_quoted_literals(cmd)
@@ -3139,6 +3203,7 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
         return False
 
     scoped_segments = _iter_shell_segments_scoped(HARMLESS_FD_REDIRECT_RX.sub(" ", sanitized_for_subshell), cwd or ws_path)
+    saw_xargs_seg = False
     for raw_seg, _seg_cwd, _seg_subs, _rin, _rout in scoped_segments:
         seg = _strip_wrapper_tokens(raw_seg)
         if not seg:
@@ -3150,6 +3215,12 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
             return False
         if v == "launchctl" and not _is_safe_local_launchctl_segment(seg):
             return False
+        if v == "xargs" or any(_normalize_cli_binary_name(t) == "xargs" for t in seg):
+            saw_xargs_seg = True
+            if v != "xargs" or _rout or not _is_readonly_xargs_segment(seg):
+                return False
+    if not saw_xargs_seg and re.search(r"(?:^|[;&|({\s])xargs\b", _strip_quoted_args(cmd), re.IGNORECASE):
+        return False
 
     if _is_strictly_readonly_for_prod(cmd):
         return True

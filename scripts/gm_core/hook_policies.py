@@ -822,8 +822,9 @@ def _build_release_regia_deny_reason(entry: dict) -> str:
     return (
         f"God Mode Release Gatekeeper: deploy is reserved exclusively for the Release Regia {md_link}. "
         f"Do NOT deploy directly and do NOT create a new ad-hoc deploy Orchestrator. "
-        f"Make a selective Git commit of only your touched files (never `git add .`) and hand off the delta "
-        f"(including any local server/ports state without auto-reload via `--deploy-env` / `--ports-manifest` / `--deploy-order`) with: "
+        f"Make a selective Git commit of only your touched files (never `git add .`), wake up the Release Regia live on the same project via "
+        f"`send_message(Recipient='{active_id}', Message='<delta>')`, and attach structured deploy metadata "
+        f"(`--deploy-env` / `--ports-manifest` / `--deploy-order` or cross-project handoff) via: "
         f"`god_mode.py bridge-send --to {active_id} --kind HANDOFF --summary \"<delta>\"`."
     )
 

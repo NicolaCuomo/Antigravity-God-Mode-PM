@@ -351,7 +351,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_droll.add_argument("--handover", required=True)
     p_droll.add_argument("--reason", default="")
     p_droll.add_argument("--model", default=None)
-    p_droll.add_argument("--archive-old", action="store_true", help="Explicitly archive old Director window as final try/except step")
+    p_droll.add_argument("--archive-old", dest="archive_old", action="store_true", default=True, help="Rename and archive old Director window as final try/except step (default)")
+    p_droll.add_argument("--no-archive-old", dest="archive_old", action="store_false", help="Skip archiving old Director window via RPC")
     p_droll.add_argument("--json", action="store_true")
 
     p_tsrv = sub.add_parser("tablet-serve", help="Start standalone Company Director loopback server for Android/tablet")

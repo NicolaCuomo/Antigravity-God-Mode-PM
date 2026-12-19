@@ -452,6 +452,79 @@ class CtoSestoSensoTestSuite(unittest.TestCase):
         self.assertTrue(cli_rep["premortem"]["ollama_available"])
         self.assertEqual(cli_rep["premortem"]["model"], "qwen2.5-coder:14b")
 
+    def test_04_reality_census_inspects_actual_git_worktree_instead_of_main_repo_root(self) -> None:
+        repo_main = self.scan_root / "wt_app_main"
+        repo_dev = self.scan_root / "wt_app_dev"
+        self._init_git_repo(repo_main)
+
+        (repo_main / ".env.example").write_text("PORT=3000\n", encoding="utf-8")
+        (repo_main / "legacy.py").write_text("LEGACY = True\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_main), "add", ".env.example", "legacy.py"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_main), "commit", "-m", "chore: initial main baseline"], check=True, capture_output=True)
+
+        subprocess.run(
+            ["git", "-C", str(repo_main), "worktree", "add", "-b", "dev/v2.1.4", str(repo_dev)],
+            check=True,
+            capture_output=True,
+        )
+        (repo_dev / ".env.example").write_text("PORT=8181\n", encoding="utf-8")
+        (repo_dev / "src").mkdir(parents=True, exist_ok=True)
+        (repo_dev / "src" / "new_worktree_feature.py").write_text("def run_wt():\n    return 42\n", encoding="utf-8")
+        (repo_dev / "src" / "consumer.py").write_text("from src import new_worktree_feature\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(repo_dev), "add", ".env.example", "src/new_worktree_feature.py", "src/consumer.py"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dev), "commit", "-m", "fix(security): harden worktree feature guardrail"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Register an active sibling chat claiming src/new_worktree_feature.py inside repo_dev worktree
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-wt"] = {
+            "root_chat_id": "orch-wt",
+            "active_regia_id": "orch-wt",
+            "workspace_path": str(repo_main),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["child-wt"] = {
+            "chat_id": "child-wt",
+            "root_chat_id": "orch-wt",
+            "parent_chat_id": "orch-wt",
+            "role": "cantiere",
+            "domain": "backend",
+            "title": "Dept 1 | Worktree — Feature",
+            "workspace_path": str(repo_dev),
+            "owned_paths": [str(repo_dev / "src" / "new_worktree_feature.py")],
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        rep = rcl.run_reality_census(
+            repo_path=str(repo_dev),
+            files=["src/new_worktree_feature.py"],
+            scan_root=str(self.scan_root),
+            caller_chat_id="orch-wt",
+        )
+        self.assertEqual(os.path.realpath(rep["target_repo"]["repo_path"]), os.path.realpath(str(repo_dev)))
+        self.assertEqual(os.path.realpath(rep["target_repo"]["repo_key"]), os.path.realpath(str(repo_main)))
+        self.assertIn(8181, rep["target_repo"]["local_ports"])
+        self.assertTrue(
+            any(os.path.realpath(sw["worktree_path"]) == os.path.realpath(str(repo_main)) for sw in rep["sibling_worktrees"]),
+            rep["sibling_worktrees"],
+        )
+
+        self.assertEqual(len(rep["files"]), 1)
+        f_info = rep["files"][0]
+        self.assertTrue(f_info["exists"], f_info)
+        self.assertIn("src/consumer.py", f_info["sample_referrers"])
+        self.assertTrue(f_info["has_historical_guardrails"], f_info)
+        self.assertIn("harden worktree feature guardrail", f_info["historical_guardrails"][0])
+        self.assertEqual(len(rep["bridge"]["file_collisions"]), 1, rep["bridge"])
+
 
 if __name__ == "__main__":
     unittest.main()

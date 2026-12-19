@@ -17,6 +17,10 @@ _V21_TITLE_RX = re.compile(
     r"^(?P<role_head>DIRETTORE|DIRECTOR|RILASCI|RELEASE|REGIA|ORCH(?:ESTRATOR)?|(?:Reparto|Dept)\s+(?P<seq>\d+(?:\.\d+)?))\s*\|\s*(?P<entity>.+?)\s+—\s+(?P<topic>.+)$",
     re.IGNORECASE,
 )
+_ARCHIVED_V21_TITLE_RX = re.compile(
+    r"^X\s+(?:ARCHIVIO|ARCHIVED)\s*\|\s*(?P<entity>.+?)\s+—\s+(?P<topic>.+?)\s*\(ex-(?P<ex_role>Dir|Ril|Rel|Reg|Orch|(?:Rep|Dept)\s+(?P<seq>\d+(?:\.\d+)?))(?:\s+P(?P<gen>\d+))?\)\s*$",
+    re.IGNORECASE,
+)
 _PART_SUFFIX_SINGLE_RX = re.compile(
     r"\s*\((?:P|Parte\s+|Part\s+)(?P<gen>\d+)\)\s*$",
     re.IGNORECASE,
@@ -201,8 +205,40 @@ def _extract_dept_seq(seq_label: str | None, parsed_seq: str | None, is_grandchi
 
 
 def parse_chat_title(raw_title: str) -> dict:
-    """Parses v2.1 unified titles, v2.0 Director titles, v1.4 compact titles, and legacy [GM | ...] titles."""
+    """Parses v2.1 unified titles, archived X ARCHIVIO titles, v2.0 Director titles, v1.4 compact titles, and legacy [GM | ...] titles."""
     raw = str(raw_title or "").strip()
+
+    m_arch = _ARCHIVED_V21_TITLE_RX.match(raw)
+    if m_arch:
+        ex_role = m_arch.group("ex_role").strip().upper()
+        seq_val = (m_arch.group("seq") or "").strip()
+        entity = m_arch.group("entity").strip()
+        topic = m_arch.group("topic").strip()
+        gen = int(m_arch.group("gen") or 1)
+        if ex_role == "DIR":
+            role = "director"
+            seq_label = "**D"
+        elif ex_role in ("RIL", "REL"):
+            role = "release_regia"
+            seq_label = "*0"
+        elif ex_role in ("REG", "ORCH"):
+            role = "orchestrator"
+            seq_label = "*0"
+        else:
+            role = "grandchild" if "." in seq_val else "child"
+            seq_label = f"*{seq_val}"
+        return {
+            "is_god_mode": True,
+            "is_archived_title": True,
+            "format_version": "v2.1",
+            "project_tag": entity,
+            "role": role,
+            "seq_label": seq_label,
+            "generation": gen,
+            "area": None,
+            "date_code": None,
+            "topic": topic,
+        }
 
     m_v21 = _V21_TITLE_RX.match(raw)
     if m_v21:
@@ -431,6 +467,125 @@ def format_chat_title(
     seq_clean = _extract_dept_seq(seq_label, parsed.get("seq_label"), is_grandchild)
     dept_word = "Reparto" if is_it else "Dept"
     return f"{dept_word} {seq_clean} | {entity_part} — {topic_short}{part_suffix}"
+
+
+_ACTIVE_ROLE_WORD_REPLACEMENTS = (
+    (re.compile(r"\b(?:direttore|director)\b", re.IGNORECASE), "Dir"),
+    (re.compile(r"\bregia\b", re.IGNORECASE), "Reg"),
+    (re.compile(r"\borchestrator\b", re.IGNORECASE), "Orch"),
+    (re.compile(r"\brilasci\b", re.IGNORECASE), "Ril"),
+    (re.compile(r"\breparto\b", re.IGNORECASE), "Rep"),
+)
+
+
+def is_archived_chat_title(raw_title: str | None) -> bool:
+    """Returns True if raw_title already starts with 'X ARCHIVIO |' or 'X ARCHIVED |'."""
+    return bool(re.match(r"^X\s+(?:ARCHIVIO|ARCHIVED)\s*\|", str(raw_title or "").strip(), re.IGNORECASE))
+
+
+def _scrub_active_role_words(text: str) -> str:
+    out = str(text or "")
+    for rx, repl in _ACTIVE_ROLE_WORD_REPLACEMENTS:
+        out = rx.sub(repl, out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def format_archived_chat_title(
+    raw_title: str | None,
+    *,
+    project_title: str | None = None,
+    project_tag: str | None = None,
+    role: str | None = None,
+    seq_label: str | None = None,
+    generation: int | None = None,
+    lang: str | None = None,
+) -> str:
+    """Formats an archived/superseded chat title (`X ARCHIVIO | Entity — Topic (ex-Dir P5)`) omitted by active role searches."""
+    raw = str(raw_title or "").strip()
+    if is_archived_chat_title(raw):
+        return raw
+
+    eff_lang = str(lang if lang is not None else (cfg.DEFAULT_LANGUAGE or "en")).strip().lower()
+    is_it = eff_lang == "it"
+    parsed = parse_chat_title(raw)
+
+    eff_role = str(role or parsed.get("role") or "child").strip().lower()
+    if parsed.get("role") == "release_regia" and eff_role in ("regia", "orchestrator", "orch"):
+        eff_role = "release_regia"
+    eff_gen = int(generation if generation is not None else (parsed.get("generation") or 1))
+
+    if project_title or project_tag:
+        raw_entity = _resolve_human_entity(project_title or "", project_tag or parsed.get("project_tag"))
+    else:
+        raw_entity = _clean_entity_text(parsed.get("project_tag")) or "Project"
+    entity_part = compact_label(_scrub_active_role_words(raw_entity) or "Project", 24)
+
+    raw_topic = parsed["topic"] if parsed["is_god_mode"] else raw
+    clean_topic = _strip_all_part_suffixes(raw_topic)
+    if not parsed["is_god_mode"] and raw_entity:
+        entity_prefix = f"{raw_entity} — "
+        if clean_topic.lower().startswith(entity_prefix.lower()):
+            clean_topic = clean_topic[len(entity_prefix):].strip()
+    clean_topic = _REDUNDANT_TOPIC_PREFIX_RX.sub("", clean_topic).strip()
+    clean_topic = _strip_all_part_suffixes(clean_topic)
+
+    entity_aliases = {
+        a.lower()
+        for a in (
+            raw_entity,
+            entity_part,
+            _clean_entity_text(project_title),
+            _clean_entity_text(project_tag),
+            make_project_tag(raw_entity, 64),
+            make_project_tag(raw_entity, 16),
+            make_project_tag(raw_entity, 12),
+        )
+        if a
+    }
+    if not clean_topic or clean_topic.lower() in entity_aliases:
+        if eff_role in DIRECTOR_ROLES:
+            clean_topic = "Comando Generale" if is_it else "General Command"
+        elif eff_role in RELEASE_ROLES:
+            clean_topic = "Deploy"
+        elif eff_role in ORCHESTRATOR_ROLES:
+            clean_topic = "Coordinamento" if is_it else "Coordination"
+        else:
+            clean_topic = "Task"
+
+    topic_short = compact_label(_scrub_active_role_words(clean_topic) or "Task", 28)
+
+    if eff_role in DIRECTOR_ROLES:
+        ex_badge = "ex-Dir"
+    elif eff_role in RELEASE_ROLES:
+        ex_badge = "ex-Ril" if is_it else "ex-Rel"
+    elif eff_role in ORCHESTRATOR_ROLES:
+        ex_badge = "ex-Reg" if is_it else "ex-Orch"
+    else:
+        is_grandchild = eff_role in GRANDCHILD_ROLES
+        seq_clean = _extract_dept_seq(seq_label, parsed.get("seq_label"), is_grandchild)
+        ex_badge = f"ex-Rep {seq_clean}" if is_it else f"ex-Dept {seq_clean}"
+
+    if eff_gen > 1:
+        ex_badge = f"{ex_badge} P{eff_gen}"
+
+    head = "X ARCHIVIO" if is_it else "X ARCHIVED"
+    return f"{head} | {entity_part} — {topic_short} ({ex_badge})"
+
+
+def format_archived_node_title(node: dict | None, tree: dict | None = None, *, is_release_regia: bool = False, lang: str | None = None) -> str:
+    """Formats the archived title for a registry node dict using node + tree metadata."""
+    n = node if isinstance(node, dict) else {}
+    t = tree if isinstance(tree, dict) else {}
+    role_val = "release_regia" if is_release_regia else (n.get("role") or "child")
+    return format_archived_chat_title(
+        n.get("title") or n.get("original_title") or t.get("project_title") or "Project",
+        project_title=n.get("project_name") or t.get("project_title"),
+        project_tag=n.get("project_tag") or t.get("project_tag"),
+        role=str(role_val),
+        seq_label=n.get("seq_label"),
+        generation=int(n.get("generation") or 1),
+        lang=lang,
+    )
 
 
 def format_chat_tags(

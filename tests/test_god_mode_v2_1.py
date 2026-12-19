@@ -769,8 +769,14 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertFalse(out_dr["gates"]["deploy"]["locked"])
         self.assertEqual(out_dr["migrated_bridge_messages"], 1)
         self.assertEqual(out_dr["notified_regie"], 1)
-        self.assertFalse(out_dr["archived_old"])
-        self.assertFalse(any(m == "UpdateConversation" and p.get("conversationId") == "dir-aud-1" for m, p in rpc_calls))
+        self.assertTrue(out_dr["archived_old"])
+        self.assertTrue(any(
+            m == "UpdateConversation"
+            and p.get("conversationId") == "dir-aud-1"
+            and (p.get("annotations") or {}).get("archived") is True
+            and str((p.get("annotations") or {}).get("title") or "").startswith(("X ARCHIVED |", "X ARCHIVIO |"))
+            for m, p in rpc_calls
+        ))
         self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("dir-aud-2")), 1)
         self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-aud-1")), 1)
 
@@ -864,6 +870,377 @@ class GodModeV21TestSuite(unittest.TestCase):
         pre_new = god_mode_hook.handle_pre_invocation({"conversationId": "dir-new-2"})
         new_txt = "\n".join(s["systemMessage"]["systemMessage"] for s in pre_new.get("injectSteps", []))
         self.assertIn("Ghost Corp", new_txt)
+
+    def test_13_same_project_bridge_send_prioritizes_live_send_message_without_false_dormant(self) -> None:
+        from gm_core import hook_policies as gm_hp
+
+        os.environ.pop("ANTIGRAVITY_PROJECT_ID", None)
+        ws = self.base / "ws_live_wake"
+        ws.mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-sp-1"] = {
+            "root_chat_id": "orch-sp-1",
+            "active_regia_id": "orch-sp-1",
+            "project_id": "proj-same-live",
+            "project_title": "Wake Core",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["trees"]["orch-sp-2"] = {
+            "root_chat_id": "orch-sp-2",
+            "active_regia_id": "orch-sp-2",
+            "project_id": "proj-same-live",
+            "project_title": "Wake Peer",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["orch-sp-1"] = {
+            "chat_id": "orch-sp-1",
+            "root_chat_id": "orch-sp-1",
+            "role": "regia",
+            "title": "ORCH | Wake Core — Main",
+            "project_id": "proj-same-live",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["orch-sp-2"] = {
+            "chat_id": "orch-sp-2",
+            "root_chat_id": "orch-sp-2",
+            "role": "regia",
+            "title": "ORCH | Wake Peer — Main",
+            "project_id": "proj-same-live",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["child-sp-1"] = {
+            "chat_id": "child-sp-1",
+            "root_chat_id": "orch-sp-1",
+            "parent_chat_id": "orch-sp-1",
+            "role": "cantiere",
+            "domain": "backend",
+            "title": "Dept 1 | Wake Core — API",
+            "project_id": "proj-same-live",
+            "workspace_path": str(ws),
+            "status": "ACTIVE",
+        }
+        reg["nodes"]["child-xp-1"] = {
+            "chat_id": "child-xp-1",
+            "root_chat_id": "orch-sp-1",
+            "parent_chat_id": "orch-sp-1",
+            "role": "cantiere",
+            "domain": "frontend",
+            "title": "Dept 2 | Wake Core — Cross UI",
+            "project_id": "proj-other-remote",
+            "workspace_path": str(self.base / "ws_other"),
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        # Make child-sp-1 transcript 3 hours old so evaluate_chat_activity sees transcript_idle
+        tr_dir = self.brain_dir / "child-sp-1" / ".system_generated" / "logs"
+        tr_dir.mkdir(parents=True, exist_ok=True)
+        tr_file = tr_dir / "transcript.jsonl"
+        tr_file.write_text('{"type":"USER_INPUT","content":"hello"}\n', encoding="utf-8")
+        stale_ts = os.path.getmtime(tr_file) - 10800.0
+        os.utime(tr_file, (stale_ts, stale_ts))
+
+        rc_sp, bs_sp = self._run_gm_json([
+            "bridge-send", "--from", "orch-sp-1", "--to", "child-sp-1",
+            "--kind", "DISPATCH", "--summary", "Deploy check delta",
+        ])
+        self.assertEqual(rc_sp, 0)
+        self.assertTrue(bs_sp["same_project"])
+        self.assertTrue(bs_sp["can_use_send_message"])
+        self.assertFalse(bs_sp["is_dormant"])
+        self.assertNotIn("dormant_warning", bs_sp)
+        self.assertEqual(bs_sp["delivery_mode"], "bridge_queued_call_send_message_now")
+        self.assertEqual(
+            bs_sp.get("immediate_action"),
+            "CALL send_message(Recipient='child-sp-1', Message='Deploy check delta') NOW to deliver and wake up the chat live",
+        )
+
+        # Cross-project chat still reports dormant_warning + bridge_on_next_turn
+        rc_xp, bs_xp = self._run_gm_json([
+            "bridge-send", "--from", "orch-sp-1", "--to", "child-xp-1",
+            "--kind", "DISPATCH", "--summary", "Cross project ping",
+        ])
+        self.assertEqual(rc_xp, 0)
+        self.assertFalse(bs_xp["same_project"])
+        self.assertTrue(bs_xp["is_dormant"])
+        self.assertTrue(bs_xp.get("dormant_warning"))
+        self.assertEqual(bs_xp["delivery_mode"], "bridge_on_next_turn")
+
+        # Policy deny reason, convoy notices, release-regia conflict hint, and SKILL.md mandate send_message
+        deny_txt = gm_hp._build_release_regia_deny_reason({"active_regia_id": "orch-sp-1", "regia_title": "RELEASE | Wake"})
+        self.assertIn("send_message", deny_txt)
+
+        self._run_gm_json([
+            "director-init", "--entity-name", "Wake Entity", "--entity-id", "ent-wake",
+            "--director-chat-id", "dir-wake", "--attach-roots", "orch-sp-1", "orch-sp-2",
+        ])
+        rc_cv, out_cv = self._run_gm_json([
+            "convoy-create", "--entity-id", "ent-wake", "--title", "Sync Schema",
+            "--from-root", "orch-sp-1", "--to-root", "orch-sp-2", "--json",
+        ])
+        self.assertEqual(rc_cv, 0)
+        self.assertEqual(out_cv.get("delivery_mode"), "bridge_queued_call_send_message_now")
+        self.assertIn("send_message(Recipient='orch-sp-2'", str(out_cv.get("immediate_action") or ""))
+
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-sp-1", "--cloud-target", "wake-cloud-1", "--json"])
+        rc_rr, out_rr = self._run_gm_json(["release-regia-set", "--chat-id", "orch-sp-2", "--cloud-target", "wake-cloud-1", "--json"])
+        self.assertEqual(rc_rr, 1)
+        self.assertIn("send_message", str(out_rr.get("error") or ""))
+
+        skill_md = (REPO_ROOT / "skills" / "god-mode" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("send_message", skill_md)
+        self.assertLessEqual(len(skill_md.splitlines()), 80)
+
+    def test_14_peer_context_deduplicates_director_and_sister_regie(self) -> None:
+        ws = self.base / "ws_dedup"
+        ws.mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["entities"]["ent-dedup"] = {
+            "entity_id": "ent-dedup",
+            "entity_name": "Dedup Entity",
+            "isolation_tier": "public_oss",
+            "director_chat_id": "dir-main-p6",
+            "regia_roots": ["orch-a", "orch-b", "orch-b", "dir-legacy-tree"],
+            "gates": {
+                "spend": {"locked": False},
+                "deploy": {"locked": False},
+                "client_comm": {"locked": False},
+            },
+        }
+        reg["trees"]["orch-a"] = {"root_chat_id": "orch-a", "active_regia_id": "orch-a", "entity_id": "ent-dedup", "project_title": "Alpha", "status": "ACTIVE"}
+        reg["trees"]["orch-b"] = {"root_chat_id": "orch-b", "active_regia_id": "orch-b", "entity_id": "ent-dedup", "project_title": "Beta", "status": "ACTIVE"}
+        reg["trees"]["dir-legacy-tree"] = {"root_chat_id": "dir-legacy-tree", "active_regia_id": "dir-main-p6", "entity_id": "ent-dedup", "project_title": "Comando", "status": "ACTIVE"}
+        reg["nodes"]["dir-main-p6"] = {"chat_id": "dir-main-p6", "root_chat_id": "dir-main-p6", "role": "director", "entity_id": "ent-dedup", "title": "DIRETTORE | Dedup — Comando (P6)", "status": "ACTIVE"}
+        reg["nodes"]["orch-a"] = {"chat_id": "orch-a", "root_chat_id": "orch-a", "role": "regia", "title": "REGIA | Alpha", "workspace_path": str(ws), "status": "ACTIVE"}
+        reg["nodes"]["orch-b"] = {"chat_id": "orch-b", "root_chat_id": "orch-b", "role": "regia", "title": "REGIA | Beta", "workspace_path": str(ws), "status": "ACTIVE"}
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        peer = gm_ed.get_entity_peer_context(reg, "orch-a")
+        self.assertIsNotNone(peer)
+        self.assertEqual(peer["director"]["chat_id"], "dir-main-p6")
+        self.assertEqual([sr["chat_id"] for sr in peer["sister_regie"]], ["orch-b"])
+
+        pre = god_mode_hook.handle_pre_invocation({"conversationId": "orch-a"})
+        inj_txt = "\n".join(s["systemMessage"]["systemMessage"] for s in pre.get("injectSteps", []))
+        self.assertEqual(inj_txt.count("conversation://dir-main-p6"), 1)
+        self.assertIn("(Company Director)", inj_txt)
+        self.assertNotIn("dir-main-p6) (Sister Orchestrator)", inj_txt)
+        self.assertEqual(inj_txt.count("conversation://orch-b"), 1)
+
+    def test_15_child_shell_allows_readonly_xargs_and_blocks_mutative_xargs(self) -> None:
+        ws = self.base / "ws_xargs"
+        (ws / "frontend" / "src").mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-x"] = {"root_chat_id": "orch-x", "active_regia_id": "orch-x", "status": "ACTIVE"}
+        reg["nodes"]["orch-x"] = {"chat_id": "orch-x", "root_chat_id": "orch-x", "role": "regia", "workspace_path": str(ws), "status": "ACTIVE"}
+        reg["nodes"]["child-x"] = {
+            "chat_id": "child-x",
+            "root_chat_id": "orch-x",
+            "parent_chat_id": "orch-x",
+            "role": "cantiere",
+            "domain": "frontend",
+            "workspace_path": str(ws),
+            "owned_paths": ["frontend/src"],
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        readonly_cmds = [
+            "find frontend/src -name '*.tsx' -print0 | xargs -0 grep -n 'useState'",
+            "git ls-files '*.py' | xargs rg 'def run_'",
+            "find frontend/src -type f | xargs -n 20 wc -l",
+            "printf '%s\\n' README.md | xargs head -n 5",
+            "find frontend/src -maxdepth 1 -type f | xargs stat",
+            "find frontend/src -maxdepth 1 -type f | xargs file",
+        ]
+        for cmd in readonly_cmds:
+            res = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "child-x",
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            })
+            self.assertEqual(res.get("decision"), "allow", f"Expected allow for '{cmd}', got {res}")
+
+        unsafe_cmds = [
+            "find frontend/src -type f | xargs rm -f",
+            "find frontend/src -name '*.ts' | xargs sed -i '' 's/foo/bar/g'",
+            "printf 'echo hi\\n' | xargs sh -c",
+            "find frontend/src -type f | xargs chmod +x",
+        ]
+        for cmd in unsafe_cmds:
+            res = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "child-x",
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+            })
+            self.assertEqual(res.get("decision"), "force_ask", f"Expected force_ask for '{cmd}', got {res}")
+
+    def test_16_hierarchy_audit_detects_and_repairs_manual_transcript_rollover(self) -> None:
+        ws = self.base / "ws_manual_ro"
+        ws.mkdir(parents=True, exist_ok=True)
+        st_dir = self.brain_dir / "orch-man-1" / "gm_manual_proj"
+        self._run_gm_json([
+            "init", "--state-dir", str(st_dir), "--project-title", "Manual Rollover App",
+            "--orchestrator-id", "orch-man-1", "--workspace", str(ws),
+        ])
+
+        manual_tr_dir = self.brain_dir / "orch-man-r2" / ".system_generated" / "logs"
+        manual_tr_dir.mkdir(parents=True, exist_ok=True)
+        first_rec = {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "content": (
+                "<USER_REQUEST>\n"
+                "[GOD MODE ROLLOVER ORCHESTRATOR R2] Reason: Manual rollover window opened without CLI\n"
+                f"Read ONLY: {st_dir}/HANDOVER_0_orchestrator.md and {st_dir}/0_MAPPA_GOD_MODE.md.\n"
+                "Update the status bar on every reply.\n"
+                "</USER_REQUEST>"
+            ),
+        }
+        (manual_tr_dir / "transcript.jsonl").write_text(json.dumps(first_rec) + "\n", encoding="utf-8")
+
+        dry = gm_ed.run_hierarchy_audit(apply=False)
+        self.assertEqual(dry["status"], "ISSUES_FOUND")
+        manual_issues = [
+            i for i in dry["issues"]
+            if i.get("kind") == "orphan_rollover_twin" and i.get("reason") == "manual_transcript_rollover_not_in_registry"
+        ]
+        self.assertEqual(len(manual_issues), 1, dry["issues"])
+        self.assertEqual(manual_issues[0]["chat_id"], "orch-man-r2")
+        self.assertEqual(manual_issues[0]["root_chat_id"], "orch-man-1")
+
+        rep = gm_ed.run_hierarchy_audit(apply=True)
+        self.assertEqual(rep["status"], "REPAIRED", rep)
+        self.assertEqual(rep["remaining_issues_count"], 0)
+        reg_after = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertIn("orch-man-r2", reg_after["nodes"])
+
+    def test_17_archived_chat_titles_renamed_to_x_archivio_and_hidden_from_role_search(self) -> None:
+        from gm_core import naming as gm_naming
+
+        self.assertTrue(hasattr(gm_naming, "format_archived_chat_title"))
+        t_dir = gm_naming.format_archived_chat_title(
+            "DIRETTORE | Antigravity — Comando Generale (P5)", role="director", generation=5, lang="it"
+        )
+        self.assertEqual(t_dir, "X ARCHIVIO | Antigravity — Comando Generale (ex-Dir P5)")
+        self.assertNotIn("direttore", t_dir.lower())
+        self.assertNotIn("director", t_dir.lower())
+        self.assertEqual(gm_naming.format_archived_chat_title(t_dir, role="director", generation=5, lang="it"), t_dir)
+
+        t_leg_dir = gm_naming.format_archived_chat_title(
+            "**D AntigravityN R5 — Director Antigravity Night", project_title="Antigravity", role="director", generation=5, lang="it"
+        )
+        self.assertTrue(t_leg_dir.startswith("X ARCHIVIO |"))
+        self.assertTrue(t_leg_dir.endswith("(ex-Dir P5)"))
+        self.assertNotIn("director", t_leg_dir.lower())
+        self.assertNotIn("direttore", t_leg_dir.lower())
+
+        t_reg = gm_naming.format_archived_chat_title(
+            "REGIA | Antigravity — God Mode PM (P4)", role="regia", generation=4, lang="it"
+        )
+        self.assertEqual(t_reg, "X ARCHIVIO | Antigravity — God Mode PM (ex-Reg P4)")
+        self.assertNotIn("regia", t_reg.lower())
+
+        t_leg_reg = gm_naming.format_archived_chat_title(
+            "[GM | Antigravity > Copy] Regia Scrittura", project_title="Antigravity", role="figlio", seq_label="*3", lang="it"
+        )
+        self.assertTrue(t_leg_reg.startswith("X ARCHIVIO |"))
+        self.assertNotIn("regia", t_leg_reg.lower())
+        self.assertNotIn("reparto", t_leg_reg.lower())
+
+        t_ril = gm_naming.format_archived_chat_title(
+            "RILASCI | God Mode Skill — Deploy", role="release_regia", generation=1, lang="it"
+        )
+        self.assertEqual(t_ril, "X ARCHIVIO | God Mode Skill — Deploy (ex-Ril)")
+        self.assertNotIn("rilasci", t_ril.lower())
+
+        t_rep = gm_naming.format_archived_chat_title(
+            "Reparto 6 | Antigravity — Caroselli IG", role="figlio", seq_label="*6", generation=1, lang="it"
+        )
+        self.assertEqual(t_rep, "X ARCHIVIO | Antigravity — Caroselli IG (ex-Rep 6)")
+        self.assertNotIn("reparto", t_rep.lower())
+
+        parsed_arch = gm_naming.parse_chat_title(t_dir)
+        self.assertTrue(parsed_arch["is_god_mode"])
+        self.assertTrue(parsed_arch.get("is_archived_title"))
+        self.assertEqual(parsed_arch["role"], "director")
+        self.assertEqual(parsed_arch["generation"], 5)
+        self.assertEqual(parsed_arch["project_tag"], "Antigravity")
+
+        # Verify rollover --self, child done, and hierarchy-audit --apply --live-api rename archived chats via UpdateConversation
+        (self.base / "god-mode-local.json").write_text(json.dumps({"language": "it"}), encoding="utf-8")
+        reg_lib.reload_config()
+        self._sync_hook_paths()
+
+        ws = self.base / "ws_arch_title"
+        ws.mkdir(parents=True, exist_ok=True)
+        st_dir = self.base / "state_arch_title"
+        self._run_gm_json([
+            "init", "--state-dir", str(st_dir), "--project-title", "Antigravity",
+            "--orchestrator-id", "orch-at-1", "--project-id", "proj-at", "--workspace", str(ws),
+        ])
+        (st_dir / "HANDOVER_0_orchestrator.md").write_text("# Handover\n" + ("Rollover archive title test. " * 4), encoding="utf-8")
+
+        updates_by_cid: dict[str, list[dict]] = {}
+
+        def _rpc_capture(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": "orch-at-2"}}
+            if method == "UpdateConversation":
+                cid = str(payload.get("conversationId") or "")
+                updates_by_cid.setdefault(cid, []).append(dict(payload.get("annotations") or {}))
+                return {}
+            if method == "ListConversations":
+                return {"conversations": []}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_capture):
+            rc_ro, _ = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Archive rename check"])
+        self.assertEqual(rc_ro, 0)
+        self.assertIn("orch-at-1", updates_by_cid)
+        old_ann = updates_by_cid["orch-at-1"][-1]
+        self.assertTrue(old_ann.get("archived"))
+        self.assertTrue(str(old_ann.get("title") or "").startswith("X ARCHIVIO |"), old_ann)
+        self.assertNotIn("regia", str(old_ann.get("title") or "").lower())
+
+        # Inject a legacy unprefixed ARCHIVED director + child and verify hierarchy-audit --apply --live-api backfills them
+        def _inject_legacy_archived(cur: dict) -> dict:
+            cur["nodes"]["old-dir-p4"] = {
+                "chat_id": "old-dir-p4",
+                "root_chat_id": "old-dir-p4",
+                "role": "director",
+                "generation": 4,
+                "title": "DIRETTORE | Antigravity — Comando Generale (P4)",
+                "status": "ARCHIVED",
+                "superseded_by": "dir-live-p5",
+            }
+            cur["nodes"]["done-child-3"] = {
+                "chat_id": "done-child-3",
+                "root_chat_id": "orch-at-1",
+                "parent_chat_id": "orch-at-2",
+                "role": "cantiere",
+                "seq_label": "*3",
+                "title": "Reparto 3 | Antigravity — Vecchia Grafica",
+                "status": "ARCHIVED",
+            }
+            return cur
+
+        gm_storage.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _inject_legacy_archived)
+        updates_by_cid.clear()
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_capture):
+            rep_backfill = gm_ed.run_hierarchy_audit(apply=True, include_live_api=True)
+        self.assertEqual(rep_backfill["status"], "REPAIRED", rep_backfill)
+        self.assertIn("old-dir-p4", updates_by_cid)
+        self.assertEqual(updates_by_cid["old-dir-p4"][-1]["title"], "X ARCHIVIO | Antigravity — Comando Generale (ex-Dir P4)")
+        self.assertTrue(updates_by_cid["old-dir-p4"][-1]["archived"])
+        self.assertIn("done-child-3", updates_by_cid)
+        self.assertEqual(updates_by_cid["done-child-3"][-1]["title"], "X ARCHIVIO | Antigravity — Vecchia Grafica (ex-Rep 3)")
 
 
 if __name__ == "__main__":

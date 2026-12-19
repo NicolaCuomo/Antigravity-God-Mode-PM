@@ -80,8 +80,13 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
     )
     from_node = (reg.get("nodes") or {}).get(from_id) or {}
     to_node = (reg.get("nodes") or {}).get(to_id) or {}
-    from_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip() or from_node.get("project_id") or ""
-    to_pid = to_node.get("project_id") or ""
+    env_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
+    if args.from_chat and from_node.get("project_id") and (not env_cid or from_id != env_cid):
+        from_pid = str(from_node.get("project_id") or "")
+    else:
+        from_pid = env_pid or str(from_node.get("project_id") or "")
+    to_pid = str(to_node.get("project_id") or "")
     msg = bridge_locks.write_bridge_message(
         from_chat_id=from_id,
         from_project_id=from_pid,
@@ -106,20 +111,26 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
     )
     msg["same_project"] = same_project
     msg["can_use_send_message"] = same_project
-    msg["delivery_mode"] = "bridge_on_next_turn"
     msg["wakeup_required"] = not same_project
     msg["wakeup_link"] = wakeup_link
     msg["execution_state"] = act["execution_state"]
-    msg["is_dormant"] = bool(act["is_dormant"] or not same_project)
-    if act["dormant_reason"]:
-        msg["dormant_reason"] = act["dormant_reason"]
-    if msg["is_dormant"]:
+    if same_project:
+        msg["delivery_mode"] = "bridge_queued_call_send_message_now"
+        msg["is_dormant"] = False
+        safe_sum = str(args.summary or "").replace("'", "\\'")
+        msg["immediate_action"] = (
+            f"CALL send_message(Recipient='{to_id}', Message='{safe_sum}') NOW to deliver and wake up the chat live"
+        )
+    else:
+        msg["delivery_mode"] = "bridge_on_next_turn"
+        msg["is_dormant"] = True
+        if act["dormant_reason"]:
+            msg["dormant_reason"] = act["dormant_reason"]
         msg["dormant_warning"] = (
             "Attenzione: questa chat ha finito/è dormiente e non risponderà da sola finché non la apri o le mandi un nuovo messaggio."
             if cfg.DEFAULT_LANGUAGE == "it"
             else "Warning: this target chat finished its turn or is dormant/cross-workspace and will not reply until reopened or messaged directly."
         )
-    if not same_project:
         msg["wakeup_hint"] = (
             "Cross-project chat: message queued on the bridge and injected on the next turn. "
             "To wake it up now, open the link and reply 'continue', or run 'rollover --workstream <slug> --align-project' "

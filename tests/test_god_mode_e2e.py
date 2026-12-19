@@ -2373,15 +2373,30 @@ class GodModeE2ETests(unittest.TestCase):
         self.assertTrue(by_cid[child_old_tr]["is_dormant"])
         self.assertEqual(by_cid[child_old_tr]["dormant_reason"], "transcript_idle")
 
-        # bridge-send toward dormant transcript chat emits explicit dormant_warning
+        # Same-project bridge-send prioritizes live send_message wake without false dormant_warning
         buf_bs = io.StringIO()
-        with patch("sys.stdout", buf_bs):
+        with patch.dict(os.environ, {"ANTIGRAVITY_PROJECT_ID": proj_id}, clear=False), patch("sys.stdout", buf_bs):
             god_mode.cmd_bridge_send(parser.parse_args([
                 "bridge-send", "--from", orch_id, "--to", child_old_tr, "--kind", "DISPATCH", "--summary", "Wake check",
             ]))
         bs_out = json.loads(buf_bs.getvalue())
-        self.assertTrue(bs_out["is_dormant"])
-        self.assertTrue(bs_out.get("dormant_warning"))
+        self.assertTrue(bs_out["same_project"])
+        self.assertFalse(bs_out["is_dormant"])
+        self.assertNotIn("dormant_warning", bs_out)
+        self.assertEqual(bs_out["delivery_mode"], "bridge_queued_call_send_message_now")
+
+        # Cross-project bridge-send still emits explicit dormant_warning
+        reg["nodes"][child_old_tr]["project_id"] = "proj-cross-dormant"
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+        buf_xp = io.StringIO()
+        with patch.dict(os.environ, {"ANTIGRAVITY_PROJECT_ID": proj_id}, clear=False), patch("sys.stdout", buf_xp):
+            god_mode.cmd_bridge_send(parser.parse_args([
+                "bridge-send", "--from", orch_id, "--to", child_old_tr, "--kind", "DISPATCH", "--summary", "Cross wake check",
+            ]))
+        bs_xp = json.loads(buf_xp.getvalue())
+        self.assertFalse(bs_xp["same_project"])
+        self.assertTrue(bs_xp["is_dormant"])
+        self.assertTrue(bs_xp.get("dormant_warning"))
 
     def test_22_project_type_presets_custom_boxes_and_setup_local(self):
         parser = god_mode.build_parser()
