@@ -26,6 +26,11 @@ import god_mode  # noqa: E402
 import god_mode_hook  # noqa: E402
 import god_mode_registry as reg_lib  # noqa: E402
 from gm_core import adapters as gm_adapters  # noqa: E402
+from gm_core import bridge_locks as gm_bridge  # noqa: E402
+from gm_core import entity_director as gm_ed  # noqa: E402
+from gm_core import handover_docs as gm_hdoc  # noqa: E402
+from gm_core import orchestrator_planning as gm_plan  # noqa: E402
+from gm_core import storage as gm_storage  # noqa: E402
 import update_status_bar as usb  # noqa: E402
 
 
@@ -548,6 +553,317 @@ class GodModeV21TestSuite(unittest.TestCase):
             ])
             self.assertEqual(rc_r3, 0)
             self.assertEqual(out_r3["title"], "RELEASE | Demo App — Deploy (P3)")
+
+    def test_08_rollover_call_order_strictly_before_archive_self_and_child(self) -> None:
+        ws = self.base / "ws_order"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "ui").mkdir(parents=True, exist_ok=True)
+        (ws / ".firebaserc").write_text(json.dumps({"projects": {"default": "order-prod"}}), encoding="utf-8")
+        st_dir = self.base / "state_order"
+        st_sister = self.base / "state_sister"
+
+        self._run_gm_json(["init", "--state-dir", str(st_dir), "--project-title", "Order App", "--orchestrator-id", "orch-ord-1", "--project-id", "proj-ord", "--workspace", str(ws)])
+        self._run_gm_json(["init", "--state-dir", str(st_sister), "--project-title", "Sister App", "--orchestrator-id", "orch-sis-1", "--project-id", "proj-sis", "--workspace", str(ws)])
+        self._run_gm_json(["director-init", "--entity-name", "Order Corp", "--entity-id", "ent-order-corp", "--director-chat-id", "dir-ord-1", "--attach-roots", "orch-ord-1", "orch-sis-1"])
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-ord-1", "--json"])
+
+        spec_p = self.base / "spec_ord.json"
+        spec_p.write_text(json.dumps({"workstreams": [{"id": "ui", "domain": "frontend", "title": "Build UI", "owned_paths": ["ui"]}]}), encoding="utf-8")
+        self._run_gm_json(["plan", "--state-dir", str(st_dir), "--spec", str(spec_p)])
+
+        spawn_seq = iter(["child-ui-1", "orch-ord-2", "child-ui-2"])
+        events: list[str] = []
+
+        orig_migrate = gm_bridge.migrate_unread_bridge_messages
+        orig_save = gm_storage.save_json_atomic
+        orig_sync = gm_plan._sync_tree_into_global_registry
+        orig_map = gm_hdoc.write_master_map
+        orig_wmsg = gm_bridge.write_bridge_message
+
+        def _fake_rpc(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": next(spawn_seq)}}
+            if method == "UpdateConversation" and (payload.get("annotations") or {}).get("archived"):
+                events.append(f"archive:{payload.get('conversationId')}")
+            return {}
+
+        def _spy_migrate(f_id: str, t_id: str) -> dict:
+            events.append(f"migrate:{f_id}->{t_id}")
+            return orig_migrate(f_id, t_id)
+
+        def _spy_save(path: str, data: dict) -> None:
+            if os.path.basename(path) == "GOD_MODE_STATE.json" and not data.get("pending_self_rollover"):
+                events.append(f"save:{data.get('orchestrator_id')}")
+            return orig_save(path, data)
+
+        def _spy_sync(st: dict, **kw) -> None:
+            events.append(f"sync:{st.get('orchestrator_id')}")
+            return orig_sync(st, **kw)
+
+        def _spy_map(st: dict) -> str:
+            events.append(f"map:{st.get('orchestrator_id')}")
+            return orig_map(st)
+
+        def _spy_wmsg(*a, **kw) -> dict:
+            if kw.get("kind") == "STATUS_UPDATE":
+                events.append(f"status_update:{kw.get('to_chat_id')}")
+            return orig_wmsg(*a, **kw)
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_fake_rpc):
+            self._run_gm_json(["spawn", "--state-dir", str(st_dir)])
+            (st_dir / "HANDOVER_0_orchestrator.md").write_text("# Handover\n" + ("Keep state consistent. " * 4), encoding="utf-8")
+            (st_dir / "HANDOVER_1_ui.md").write_text("# UI Handover\n" + ("Keep UI path clean. " * 4), encoding="utf-8")
+
+            events.clear()
+            with mock.patch.object(gm_bridge, "migrate_unread_bridge_messages", side_effect=_spy_migrate), \
+                 mock.patch.object(gm_storage, "save_json_atomic", side_effect=_spy_save), \
+                 mock.patch.object(gm_plan, "_sync_tree_into_global_registry", side_effect=_spy_sync), \
+                 mock.patch.object(gm_hdoc, "write_master_map", side_effect=_spy_map), \
+                 mock.patch.object(gm_bridge, "write_bridge_message", side_effect=_spy_wmsg):
+                rc_self, out_self = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Order self test"])
+            self.assertEqual(rc_self, 0)
+            self.assertEqual(out_self["new_chat_id"], "orch-ord-2")
+
+            arch_idx = events.index("archive:orch-ord-1")
+            for must_before in (
+                "migrate:orch-ord-1->orch-ord-2",
+                "save:orch-ord-2",
+                "sync:orch-ord-2",
+                "map:orch-ord-2",
+                "status_update:child-ui-1",
+                "status_update:orch-sis-1",
+            ):
+                self.assertIn(must_before, events, f"Missing event {must_before} in {events}")
+                self.assertLess(events.index(must_before), arch_idx, f"{must_before} ran after archive in {events}")
+
+            events.clear()
+            with mock.patch.object(gm_bridge, "migrate_unread_bridge_messages", side_effect=_spy_migrate), \
+                 mock.patch.object(gm_storage, "save_json_atomic", side_effect=_spy_save), \
+                 mock.patch.object(gm_plan, "_sync_tree_into_global_registry", side_effect=_spy_sync), \
+                 mock.patch.object(gm_hdoc, "write_master_map", side_effect=_spy_map):
+                rc_ch, out_ch = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--workstream", "ui", "--reason", "Order child test"])
+            self.assertEqual(rc_ch, 0)
+            self.assertEqual(out_ch["new_chat_id"], "child-ui-2")
+
+            ch_arch_idx = events.index("archive:child-ui-1")
+            for must_before in (
+                "migrate:child-ui-1->child-ui-2",
+                "save:orch-ord-2",
+                "sync:orch-ord-2",
+                "map:orch-ord-2",
+            ):
+                self.assertLess(events.index(must_before), ch_arch_idx, f"{must_before} ran after child archive in {events}")
+
+    def test_09_rollover_resilience_when_archive_old_raises_cancel_exception(self) -> None:
+        ws = self.base / "ws_resil"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "api").mkdir(parents=True, exist_ok=True)
+        (ws / ".firebaserc").write_text(json.dumps({"projects": {"default": "resil-prod"}}), encoding="utf-8")
+        st_dir = self.base / "state_resil"
+
+        self._run_gm_json(["init", "--state-dir", str(st_dir), "--project-title", "Resil App", "--orchestrator-id", "orch-res-1", "--project-id", "proj-res", "--workspace", str(ws)])
+        self._run_gm_json(["director-init", "--entity-name", "Resil Corp", "--entity-id", "ent-resil", "--director-chat-id", "dir-res-1", "--attach-roots", "orch-res-1"])
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-res-1", "--json"])
+        spec_p = self.base / "spec_res.json"
+        spec_p.write_text(json.dumps({"workstreams": [{"id": "api", "domain": "backend", "title": "API", "owned_paths": ["api"]}]}), encoding="utf-8")
+        self._run_gm_json(["plan", "--state-dir", str(st_dir), "--spec", str(spec_p)])
+
+        spawn_seq = iter(["child-res-1", "orch-res-2"])
+
+        def _rpc_cancel_on_archive(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                return {"conversation": {"id": next(spawn_seq)}}
+            if method == "UpdateConversation" and payload.get("conversationId") == "orch-res-1" and (payload.get("annotations") or {}).get("archived"):
+                raise RuntimeError("Step was canceled")
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_cancel_on_archive):
+            self._run_gm_json(["spawn", "--state-dir", str(st_dir)])
+            gm_bridge.write_bridge_message(
+                from_chat_id="child-res-1", from_project_id="proj-res",
+                to_chat_id="orch-res-1", to_project_id="proj-res",
+                kind="REPORT", summary="Pending delta before cancel",
+            )
+            (st_dir / "HANDOVER_0_orchestrator.md").write_text("# Handover\n" + ("Resilient rollover. " * 4), encoding="utf-8")
+            rc, out = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Cancel resilience"])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["new_chat_id"], "orch-res-2")
+        self.assertIn("Step was canceled", out.get("archive_warning", ""))
+
+        st_saved = json.loads((st_dir / "GOD_MODE_STATE.json").read_text(encoding="utf-8"))
+        self.assertEqual(st_saved["orchestrator_id"], "orch-res-2")
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg["trees"]["orch-res-1"]["active_regia_id"], "orch-res-2")
+        self.assertEqual(reg["nodes"]["child-res-1"]["parent_chat_id"], "orch-res-2")
+        rr_entry = next(iter(reg["release_regias"].values()))
+        self.assertEqual(rr_entry["active_regia_id"], "orch-res-2")
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-res-2")), 1)
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("child-res-1")), 1)
+
+    def test_10_rollover_idempotent_anti_twin_guard(self) -> None:
+        ws = self.base / "ws_twin"
+        ws.mkdir(parents=True, exist_ok=True)
+        st_dir = self.base / "state_twin"
+        self._run_gm_json(["init", "--state-dir", str(st_dir), "--project-title", "Twin Guard", "--orchestrator-id", "orch-twin-1", "--workspace", str(ws)])
+        (st_dir / "HANDOVER_0_orchestrator.md").write_text("# Handover\n" + ("Prevent twin windows. " * 4), encoding="utf-8")
+
+        create_calls: list[dict] = []
+
+        def _rpc_count(method: str, payload: dict) -> dict:
+            if method == "CreateConversation":
+                create_calls.append(payload)
+                return {"conversation": {"id": f"orch-twin-{len(create_calls) + 1}"}}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_count):
+            rc1, out1 = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Context saturation"])
+            rc2, out2 = self._run_gm_json(["rollover", "--state-dir", str(st_dir), "--self", "--reason", "Context saturation"])
+
+        self.assertEqual(rc1, 0)
+        self.assertEqual(rc2, 0)
+        self.assertEqual(len(create_calls), 1)
+        self.assertEqual(out1["new_chat_id"], "orch-twin-2")
+        self.assertEqual(out2["new_chat_id"], "orch-twin-2")
+        self.assertTrue(out2.get("idempotent_reuse"))
+
+    def test_11_director_rollover_and_hierarchy_audit_repairs(self) -> None:
+        ws = self.base / "ws_dir_aud"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / ".firebaserc").write_text(json.dumps({"projects": {"default": "dir-aud-prod"}}), encoding="utf-8")
+        st_dir = self.base / "state_dir_aud"
+
+        self._run_gm_json(["init", "--state-dir", str(st_dir), "--project-title", "Audit App", "--orchestrator-id", "orch-aud-1", "--project-id", "proj-aud", "--workspace", str(ws)])
+        self._run_gm_json([
+            "director-init", "--entity-name", "Audit Corp", "--entity-id", "ent-audit-corp",
+            "--director-chat-id", "dir-aud-1", "--attach-roots", "orch-aud-1",
+        ])
+        self._run_gm_json(["director-gate", "--entity-id", "ent-audit-corp", "--gate", "deploy", "--state", "unlocked", "--note", "Approved", "--json"])
+        self._run_gm_json(["release-regia-set", "--chat-id", "orch-aud-1", "--json"])
+
+        gm_bridge.write_bridge_message(
+            from_chat_id="orch-aud-1", from_project_id="proj-aud",
+            to_chat_id="dir-aud-1", to_project_id="proj-aud",
+            kind="ESCALATION", summary="Unread message for Director R1",
+        )
+        d_handover = self.base / "HANDOVER_DIRECTOR.md"
+        d_handover.write_text("# Director Handover\n" + ("Continue entity oversight safely. " * 4), encoding="utf-8")
+
+        rpc_calls: list[tuple[str, dict]] = []
+
+        def _rpc_dir(method: str, payload: dict) -> dict:
+            rpc_calls.append((method, payload))
+            if method == "CreateConversation":
+                return {"conversation": {"id": "dir-aud-2"}}
+            return {}
+
+        with mock.patch.object(gm_adapters, "_conv_rpc", side_effect=_rpc_dir):
+            rc_dr, out_dr = self._run_gm_json([
+                "director-rollover", "--entity-id", "ent-audit-corp", "--handover", str(d_handover),
+                "--reason", "Director context saturation", "--json",
+            ])
+        self.assertEqual(rc_dr, 0)
+        self.assertEqual(out_dr["status"], "DIRECTOR_ROLLED_OVER")
+        self.assertEqual(out_dr["new_director_id"], "dir-aud-2")
+        self.assertEqual(out_dr["regia_roots"], ["orch-aud-1"])
+        self.assertFalse(out_dr["gates"]["deploy"]["locked"])
+        self.assertEqual(out_dr["migrated_bridge_messages"], 1)
+        self.assertEqual(out_dr["notified_regie"], 1)
+        self.assertFalse(out_dr["archived_old"])
+        self.assertFalse(any(m == "UpdateConversation" and p.get("conversationId") == "dir-aud-1" for m, p in rpc_calls))
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("dir-aud-2")), 1)
+        self.assertEqual(len(gm_bridge.peek_unread_bridge_messages("orch-aud-1")), 1)
+
+        # Inject all 5 corruption types into registry.json and GOD_MODE_STATE.json
+        def _corrupt(cur: dict) -> dict:
+            cur["nodes"]["orch-aud-1"]["status"] = "ARCHIVED"
+            cur["nodes"]["orch-aud-1"]["superseded_by"] = "orch-aud-2"
+            cur["nodes"]["orch-aud-2"] = {
+                **cur["nodes"]["orch-aud-1"],
+                "chat_id": "orch-aud-2",
+                "status": "ACTIVE",
+                "superseded_by": None,
+                "generation": 2,
+                "children_ids": [],
+            }
+            cur["nodes"]["child-aud-1"] = {
+                "chat_id": "child-aud-1",
+                "root_chat_id": "orch-aud-1",
+                "parent_chat_id": "orch-aud-1",
+                "children_ids": [],
+                "depth": 1,
+                "role": "cantiere",
+                "slug": "be",
+                "domain": "backend",
+                "status": "ACTIVE",
+            }
+            cur["trees"]["orch-aud-1"]["entity_id"] = None
+            cur["nodes"]["dir-ghost-0"] = {
+                "chat_id": "dir-ghost-0",
+                "root_chat_id": "dir-ghost-0",
+                "role": "director",
+                "entity_id": "ent-audit-corp",
+                "status": "ACTIVE",
+            }
+            for rec in cur["release_regias"].values():
+                rec["active_regia_id"] = "orch-aud-1"
+                rec["entity_id"] = None
+            return cur
+
+        gm_storage.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _corrupt)
+        st_orphan = json.loads((st_dir / "GOD_MODE_STATE.json").read_text(encoding="utf-8"))
+        st_orphan["pending_self_rollover"] = {"from_id": "orch-aud-1", "to_id": "orch-aud-twin", "ts": 1.0}
+        gm_storage.save_json_atomic(str(st_dir / "GOD_MODE_STATE.json"), st_orphan)
+
+        dry = gm_ed.run_hierarchy_audit(apply=False)
+        self.assertEqual(dry["status"], "ISSUES_FOUND")
+        kinds = {i["kind"] for i in dry["issues"]}
+        for exp_k in ("dead_active_regia", "orphaned_active_child", "stale_release_regia", "unlinked_tree_entity", "orphan_rollover_twin", "ghost_director"):
+            self.assertIn(exp_k, kinds, f"Missing {exp_k} in {dry['issues']}")
+
+        rc_doc, doc_out = self._run_gm_json(["doctor", "--workspace", str(ws), "--fix-hierarchy", "--apply", "--json"])
+        self.assertEqual(rc_doc, 0, doc_out)
+        self.assertEqual(doc_out["checks"]["hierarchy"]["status"], "REPAIRED")
+        self.assertEqual(doc_out["checks"]["hierarchy"]["remaining_issues_count"], 0)
+
+        reg_fixed = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg_fixed["trees"]["orch-aud-1"]["active_regia_id"], "orch-aud-2")
+        self.assertEqual(reg_fixed["trees"]["orch-aud-1"]["entity_id"], "ent-audit-corp")
+        self.assertEqual(reg_fixed["nodes"]["child-aud-1"]["parent_chat_id"], "orch-aud-2")
+        self.assertEqual(reg_fixed["nodes"]["dir-ghost-0"]["status"], "ARCHIVED")
+        self.assertEqual(reg_fixed["nodes"]["dir-ghost-0"]["superseded_by"], "dir-aud-2")
+        rr_fixed = next(iter(reg_fixed["release_regias"].values()))
+        self.assertEqual(rr_fixed["active_regia_id"], "orch-aud-2")
+        self.assertEqual(rr_fixed["entity_id"], "ent-audit-corp")
+
+    def test_12_ghost_director_blocked_in_org_context_and_pre_invocation(self) -> None:
+        ws = self.base / "ws_ghost"
+        ws.mkdir(parents=True, exist_ok=True)
+        st_dir = self.base / "state_ghost"
+        self._run_gm_json(["init", "--state-dir", str(st_dir), "--project-title", "Ghost Test", "--orchestrator-id", "orch-gh-1", "--workspace", str(ws)])
+        self._run_gm_json([
+            "director-init", "--entity-name", "Ghost Corp", "--entity-id", "ent-ghost-corp",
+            "--director-chat-id", "dir-old-1", "--attach-roots", "orch-gh-1",
+        ])
+        self._run_gm_json([
+            "director-init", "--entity-name", "Ghost Corp", "--entity-id", "ent-ghost-corp",
+            "--director-chat-id", "dir-new-2",
+        ])
+
+        reg = reg_lib.read_json_safe(reg_lib.REGISTRY_PATH, {})
+        self.assertEqual(reg["nodes"]["dir-old-1"]["status"], "ARCHIVED")
+        self.assertEqual(reg["nodes"]["dir-old-1"]["superseded_by"], "dir-new-2")
+        self.assertIsNone(gm_ed.get_director_org_context(reg, "dir-old-1"))
+        self.assertIsNotNone(gm_ed.get_director_org_context(reg, "dir-new-2"))
+
+        pre_old = god_mode_hook.handle_pre_invocation({"conversationId": "dir-old-1"})
+        old_txt = "\n".join(s["systemMessage"]["systemMessage"] for s in pre_old.get("injectSteps", []))
+        self.assertNotIn("Ghost Corp", old_txt)
+        self.assertNotIn("ent-ghost-corp", old_txt)
+
+        pre_new = god_mode_hook.handle_pre_invocation({"conversationId": "dir-new-2"})
+        new_txt = "\n".join(s["systemMessage"]["systemMessage"] for s in pre_new.get("injectSteps", []))
+        self.assertIn("Ghost Corp", new_txt)
 
 
 if __name__ == "__main__":

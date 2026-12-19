@@ -590,11 +590,13 @@ def handle_pre_invocation(payload: dict) -> dict:
                 return cur
             reg_lib.update_json_locked(reg_lib.REGISTRY_PATH, reg_lib.empty_registry(), _save_alert_sig)
     elif str(node.get("role") or "").strip().lower() in _DIR_ROLES:
-        if not is_mid_turn:
+        dir_status = str(node.get("status") or "").strip().upper()
+        is_active_director = not node.get("superseded_by") and dir_status not in ("ARCHIVED", "CLOSED", "DONE")
+        if is_active_director and not is_mid_turn:
             try:
                 from gm_core.entity_director import get_director_org_context
                 d_ctx = get_director_org_context(reg, chat_id)
-                if d_ctx:
+                if d_ctx and str((d_ctx.get("entity") or {}).get("director_chat_id") or "").strip() == chat_id:
                     sections.append(_format_director_jarvis_section(d_ctx, reg_lib))
             except Exception:
                 pass

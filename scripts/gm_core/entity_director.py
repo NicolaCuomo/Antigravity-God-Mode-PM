@@ -15,9 +15,11 @@ import time
 from typing import Any
 import uuid
 
+from gm_core import adapters
 from gm_core import alerts_spool
 from gm_core import bridge_locks
 from gm_core import config as cfg
+from gm_core import handover_docs as hdoc
 from gm_core import hook_shell
 from gm_core import naming
 from gm_core import storage
@@ -383,7 +385,7 @@ def is_root_active_release_regia(reg: dict | None, root_chat_id: str | None) -> 
     return False
 
 
-def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
+def sync_release_regias(reg: dict, *, changes_out: list[tuple[str, str, str]] | None = None) -> dict[str, dict[str, Any]]:
     """Synchronizes reg['release_regias'] active_regia_id/title from trees and returns active snapshot dict."""
     storage.normalize_registry_schema(reg)
     trees = reg.get("trees") or {}
@@ -418,8 +420,11 @@ def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
         ).strip()
         new_eid = tree.get("entity_id") or None
         cts = _normalize_cloud_targets(rec.get("cloud_targets") or [])
+        prev_active_id = str(rec.get("active_regia_id") or "").strip()
+        if prev_active_id and active_id and prev_active_id != active_id and changes_out is not None:
+            changes_out.append((root_id, prev_active_id, active_id))
         changed = (
-            rec.get("active_regia_id") != active_id
+            prev_active_id != active_id
             or rec.get("regia_title") != r_title
             or rec.get("entity_id") != new_eid
             or rec.get("status") != "ACTIVE"
@@ -458,10 +463,10 @@ def sync_release_regias(reg: dict) -> dict[str, dict[str, Any]]:
     return active_snapshot
 
 
-def rebuild_protected_repos(reg: dict) -> dict[str, dict[str, Any]]:
+def rebuild_protected_repos(reg: dict, *, changes_out: list[tuple[str, str, str]] | None = None) -> dict[str, dict[str, Any]]:
     """Recomputes protected_repos and syncs release_regias inside reg from all active non-closed trees."""
     storage.normalize_registry_schema(reg)
-    sync_release_regias(reg)
+    sync_release_regias(reg, changes_out=changes_out)
     ts = storage.now_iso()
     protected: dict[str, dict[str, Any]] = {}
 
@@ -967,19 +972,104 @@ def get_entity_peer_context(reg: dict, root_chat_id: str) -> dict[str, Any] | No
     }
 
 
-def get_director_org_context(reg: dict, director_chat_id: str) -> dict[str, Any] | None:
-    """Returns entity org summary for a **D Company Director chat."""
+def notify_sister_regie_of_regia_change(
+    reg: dict,
+    *,
+    root_id: str,
+    old_regia_id: str,
+    new_regia_id: str,
+    reason: str = "",
+) -> int:
+    """Silently sends STATUS_UPDATE on bridge to active sister Regie sharing the same entity or workspace."""
+    if not new_regia_id:
+        return 0
     storage.normalize_registry_schema(reg)
-    node = (reg.get("nodes") or {}).get(director_chat_id) or {}
+    trees = reg.get("trees") or {}
+    nodes = reg.get("nodes") or {}
+    entities = reg.get("entities") or {}
+    src_tree = trees.get(root_id) or {}
+    src_node = nodes.get(new_regia_id) or {}
+    src_eid = str(src_tree.get("entity_id") or "").strip()
+    src_ws = storage.normalize_path(str(src_tree.get("workspace_path") or src_node.get("workspace_path") or ""))
+    src_rk = resolve_canonical_repo_key(src_ws) if src_ws else ""
+    src_pid = str(src_node.get("project_id") or src_tree.get("project_id") or "").strip()
+    src_title = str(src_node.get("title") or src_tree.get("project_title") or new_regia_id[:8]).strip()
+
+    candidate_roots: list[str] = []
+    if src_eid and isinstance(entities.get(src_eid), dict):
+        for rr in entities[src_eid].get("regia_roots") or []:
+            if rr and rr != root_id and rr not in candidate_roots:
+                candidate_roots.append(rr)
+    for tid, t in trees.items():
+        if not isinstance(t, dict) or tid == root_id or tid in candidate_roots:
+            continue
+        if t.get("status") == "CLOSED":
+            continue
+        if src_eid and t.get("entity_id") == src_eid:
+            candidate_roots.append(tid)
+            continue
+        t_ws = storage.normalize_path(str(t.get("workspace_path") or ""))
+        t_rk = resolve_canonical_repo_key(t_ws) if t_ws else ""
+        if src_rk and t_rk and src_rk == t_rk:
+            candidate_roots.append(tid)
+
+    notified = 0
+    seen_targets: set[str] = set()
+    for s_root in candidate_roots:
+        s_tree = trees.get(s_root) or {}
+        if s_tree.get("status") == "CLOSED":
+            continue
+        s_active = str(s_tree.get("active_regia_id") or s_root).strip()
+        if not s_active or s_active in (old_regia_id, new_regia_id) or s_active in seen_targets:
+            continue
+        s_node = nodes.get(s_active) or {}
+        if s_node.get("superseded_by") or s_node.get("status") in ("DONE", "ARCHIVED"):
+            continue
+        seen_targets.add(s_active)
+        old_lbl = old_regia_id[:8] if old_regia_id else "previous"
+        bridge_locks.write_bridge_message(
+            from_chat_id=new_regia_id,
+            from_project_id=src_pid,
+            to_chat_id=s_active,
+            to_project_id=str(s_node.get("project_id") or s_tree.get("project_id") or "").strip(),
+            kind="STATUS_UPDATE",
+            summary=(
+                f"Sister Regia switched ({old_lbl} -> {new_regia_id[:8]}): "
+                f"[{src_title}](conversation://{new_regia_id}) is now active."
+                + (f" ({reason})" if reason else "")
+            ),
+            group_id=str(s_tree.get("group_id") or src_tree.get("group_id") or ""),
+            hop_count=0,
+        )
+        notified += 1
+    return notified
+
+
+def get_director_org_context(reg: dict, director_chat_id: str) -> dict[str, Any] | None:
+    """Returns entity org summary ONLY for the current active non-superseded **D Company Director chat."""
+    storage.normalize_registry_schema(reg)
+    cid = str(director_chat_id or "").strip()
+    if not cid:
+        return None
+    node = (reg.get("nodes") or {}).get(cid)
+    if isinstance(node, dict):
+        if node.get("superseded_by"):
+            return None
+        if str(node.get("status") or "").strip().upper() in ("ARCHIVED", "CLOSED", "DONE"):
+            return None
+    else:
+        node = {}
     entity_id = str(node.get("entity_id") or "").strip()
     entities = reg.get("entities") or {}
     entity = entities.get(entity_id) if entity_id else None
     if not isinstance(entity, dict):
         entity = next(
-            (e for e in entities.values() if isinstance(e, dict) and e.get("director_chat_id") == director_chat_id),
+            (e for e in entities.values() if isinstance(e, dict) and e.get("director_chat_id") == cid),
             None,
         )
     if not isinstance(entity, dict):
+        return None
+    if str(entity.get("director_chat_id") or "").strip() != cid:
         return None
     return build_single_entity_status(reg, entity["entity_id"], include_customs=False)
 
@@ -1239,7 +1329,17 @@ def cmd_director_init(args: argparse.Namespace) -> int:
         nodes = reg.setdefault("nodes", {})
         existing = entities.get(entity_id) if isinstance(entities.get(entity_id), dict) else {}
 
-        eff_dir_cid = dir_cid or str(existing.get("director_chat_id") or "").strip()
+        prev_dir_cid = str(existing.get("director_chat_id") or "").strip()
+        eff_dir_cid = dir_cid or prev_dir_cid
+        prev_dir_ids = list(existing.get("previous_director_ids") or [])
+        if prev_dir_cid and eff_dir_cid and prev_dir_cid != eff_dir_cid:
+            if prev_dir_cid not in prev_dir_ids:
+                prev_dir_ids.append(prev_dir_cid)
+            if isinstance(nodes.get(prev_dir_cid), dict):
+                nodes[prev_dir_cid]["superseded_by"] = eff_dir_cid
+                nodes[prev_dir_cid]["status"] = "ARCHIVED"
+                nodes[prev_dir_cid]["updated_at"] = ts
+
         entity = {
             "entity_id": entity_id,
             "entity_name": entity_name,
@@ -1247,6 +1347,7 @@ def cmd_director_init(args: argparse.Namespace) -> int:
             "isolation_tier": tier,
             "mission_goal": goal if goal else str(existing.get("mission_goal") or ""),
             "director_chat_id": eff_dir_cid,
+            "previous_director_ids": prev_dir_ids,
             "regia_roots": list(existing.get("regia_roots") or []),
             "gates": existing.get("gates") if isinstance(existing.get("gates"), dict) else _default_gates(ts),
             "rollups": existing.get("rollups") if isinstance(existing.get("rollups"), dict) else {},
@@ -1268,7 +1369,14 @@ def cmd_director_init(args: argparse.Namespace) -> int:
         director_title = ""
         if eff_dir_cid:
             prev_dnode = nodes.get(eff_dir_cid) or {}
-            d_gen = int(prev_dnode.get("generation") or 1)
+            old_dnode = nodes.get(prev_dir_cid) or {}
+            d_prev_list = list(prev_dnode.get("previous_chat_ids") or [])
+            if prev_dir_cid and prev_dir_cid != eff_dir_cid and prev_dir_cid not in d_prev_list:
+                d_prev_list.append(prev_dir_cid)
+            d_gen = int(
+                prev_dnode.get("generation")
+                or ((int(old_dnode.get("generation") or 1) + 1) if (prev_dir_cid and prev_dir_cid != eff_dir_cid) else 1)
+            )
             d_created = prev_dnode.get("created_at") or ts
             d_code = prev_dnode.get("date_code") or naming.compact_date_code(d_created)
             director_title = naming.format_chat_title(
@@ -1304,6 +1412,7 @@ def cmd_director_init(args: argparse.Namespace) -> int:
                 "workspace_path": prev_dnode.get("workspace_path") or "",
                 "owned_paths": [],
                 "generation": d_gen,
+                "previous_chat_ids": d_prev_list,
                 "status": "ACTIVE",
                 "updated_at": ts,
             }
@@ -2063,6 +2172,9 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
             if (repo_key and cloud_targets)
             else ([[repo_key, ""]] if repo_key else [["", ct] for ct in cloud_targets])
         )
+        prev_rec_active = str((release_regias.get(platform_key) or {}).get("active_regia_id") or "").strip()
+        if not prev_rec_active and conflicts:
+            prev_rec_active = str(conflicts[0][1].get("active_regia_id") or "").strip()
         record = {
             "platform_key": platform_key,
             "repo_key": repo_key,
@@ -2082,10 +2194,20 @@ def cmd_release_regia_set(args: argparse.Namespace) -> int:
         holder["record"] = dict(record)
         holder["markdown_link"] = _safe_markdown_link(regia_title, active_id)
         holder["overridden"] = [k for k, _, _ in conflicts]
+        holder["regia_change_notice"] = (root_id, prev_rec_active, active_id) if (prev_rec_active and prev_rec_active != active_id) else None
         return reg
 
     updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
     write_protected_repos_snapshot(updated)
+    if holder.get("regia_change_notice"):
+        n_root, n_old, n_new = holder["regia_change_notice"]
+        notify_sister_regie_of_regia_change(
+            updated,
+            root_id=n_root,
+            old_regia_id=n_old,
+            new_regia_id=n_new,
+            reason="RELEASE_REGIA_SET",
+        )
     for sdir, new_rtitle in holder.get("state_title_syncs") or []:
         st_file = os.path.join(sdir, "GOD_MODE_STATE.json")
         if os.path.isfile(st_file):
@@ -2175,3 +2297,707 @@ def cmd_release_regia_status(args: argparse.Namespace) -> int:
                 f"targets={cts} | unread_inbox={item['unread_count']}"
             )
     return 0
+
+
+def cmd_director_rollover(args: argparse.Namespace) -> int:
+    raw_eid = str(getattr(args, "entity_id", None) or "").strip()
+    entity_id = raw_eid if raw_eid.startswith("ent-") else normalize_entity_id(raw_eid)
+    handover_path = os.path.abspath(os.path.expanduser(str(getattr(args, "handover", None) or "").strip()))
+    hdoc.verify_handover_non_empty(handover_path)
+    reason = str(getattr(args, "reason", "") or "Director context rollover").strip()
+    archive_old = bool(getattr(args, "archive_old", False))
+    explicit_model = str(getattr(args, "model", None) or "").strip()
+
+    reg_before = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    storage.normalize_registry_schema(reg_before)
+    entities_before = reg_before.get("entities") or {}
+    nodes_before = reg_before.get("nodes") or {}
+    entity_before = entities_before.get(entity_id)
+    if not isinstance(entity_before, dict):
+        raise ValueError(f"Entity '{entity_id}' not found in registry.json.")
+
+    old_id = str(entity_before.get("director_chat_id") or "").strip()
+    caller_cid = str(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+    if caller_cid and caller_cid != old_id:
+        caller_node = nodes_before.get(caller_cid) or {}
+        if caller_cid in (entity_before.get("previous_director_ids") or []) or caller_node.get("superseded_by"):
+            out_dup = {
+                "status": "DIRECTOR_ROLLED_OVER",
+                "entity_id": entity_id,
+                "new_director_id": old_id,
+                "old_director_id": caller_cid,
+                "migrated_bridge_messages": 0,
+                "notified_regie": 0,
+                "archived_old": False,
+                "idempotent_reuse": True,
+            }
+            print(json.dumps(out_dup, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out_dup, ensure_ascii=False))
+            return 0
+
+    old_node = nodes_before.get(old_id) or {}
+    next_gen = int(old_node.get("generation") or 1) + 1 if old_id else 1
+    inherited_model = explicit_model or naming.resolve_rollover_model(old_id, old_node.get("model") or "pro")
+    entity_name = str(entity_before.get("entity_name") or entity_id).strip()
+    entity_tag = str(entity_before.get("entity_tag") or naming.make_project_tag(entity_name, 12)).strip()
+    d_code = naming.compact_date_code()
+    new_title = naming.format_chat_title(
+        entity_name,
+        "director",
+        "operations",
+        entity_name,
+        generation=next_gen,
+        project_tag=entity_tag,
+        seq_label="**D",
+        date_code=d_code,
+    )
+    tags = naming.format_chat_tags(
+        entity_id,
+        entity_name,
+        "director",
+        "operations",
+        "director",
+        generation=next_gen,
+        project_tag=entity_tag,
+        seq_label="**D",
+        date_code=d_code,
+    )
+
+    pending = entity_before.get("pending_director_rollover") if isinstance(entity_before.get("pending_director_rollover"), dict) else {}
+    pending_to = str(pending.get("to_id") or "").strip()
+    pending_recent = (time.time() - float(pending.get("ts") or 0.0)) < 300.0
+    if pending_to and pending.get("from_id") == old_id and pending_recent:
+        new_id = pending_to
+    else:
+        payload: dict[str, Any] = {
+            "title": new_title,
+            "model": inherited_model,
+            "tags": tags,
+            "prompt": [{"text": (
+                f"[GOD MODE ROLLOVER DIRECTOR R{next_gen}] Entity: {entity_name} ({entity_id}) | Reason: {reason}\n"
+                f"Read ONLY: {handover_path}\n"
+                f"Run `god_mode.py director-status --entity-id {entity_id} --json` and update the status bar on every reply."
+            )}],
+        }
+        pid_hint = str(old_node.get("project_id") or os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
+        if pid_hint:
+            payload["projectId"] = pid_hint
+        created = adapters._conv_rpc("CreateConversation", payload)
+        conv = created.get("conversation") or created
+        new_id = str(conv.get("id") or "").strip()
+        if not new_id:
+            raise RuntimeError(f"Director rollover failed: {created}")
+
+        def _save_pending(reg: dict) -> dict:
+            ent = (reg.get("entities") or {}).get(entity_id)
+            if isinstance(ent, dict):
+                ent["pending_director_rollover"] = {
+                    "from_id": old_id,
+                    "to_id": new_id,
+                    "generation": next_gen,
+                    "ts": time.time(),
+                }
+            return reg
+
+        storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _save_pending)
+
+    try:
+        adapters._conv_rpc("UpdateConversation", {
+            "conversationId": new_id,
+            "annotations": {"title": new_title, "tags": tags, "pinned": True},
+        })
+    except Exception:
+        pass
+
+    holder: dict[str, Any] = {}
+
+    def _commit_director_switch(reg: dict) -> dict:
+        storage.normalize_registry_schema(reg)
+        ts = storage.now_iso()
+        entities = reg.setdefault("entities", {})
+        nodes = reg.setdefault("nodes", {})
+        trees = reg.get("trees") or {}
+        ent = entities.get(entity_id)
+        if not isinstance(ent, dict):
+            raise ValueError(f"Entity '{entity_id}' disappeared from registry.")
+
+        prev_ids = list(ent.get("previous_director_ids") or [])
+        if old_id and old_id not in prev_ids:
+            prev_ids.append(old_id)
+        ent["previous_director_ids"] = prev_ids
+        ent["director_chat_id"] = new_id
+        ent["updated_at"] = ts
+        ent.pop("pending_director_rollover", None)
+
+        old_n = nodes.get(old_id) if old_id else None
+        if isinstance(old_n, dict):
+            old_n["superseded_by"] = new_id
+            old_n["status"] = "ARCHIVED"
+            old_n["updated_at"] = ts
+
+        prev_chat_list = list((old_n or {}).get("previous_chat_ids") or [])
+        if old_id and old_id not in prev_chat_list:
+            prev_chat_list.append(old_id)
+
+        existing_new = nodes.get(new_id) or {}
+        nodes[new_id] = {
+            **existing_new,
+            "chat_id": new_id,
+            "root_chat_id": new_id,
+            "parent_chat_id": None,
+            "children_ids": list(ent.get("regia_roots") or []),
+            "depth": 0,
+            "role": "director",
+            "entity_id": entity_id,
+            "slug": "director",
+            "domain": "operations",
+            "project_tag": entity_tag,
+            "seq_num": 0,
+            "seq_label": "**D",
+            "created_at": existing_new.get("created_at") or ts,
+            "date_code": d_code,
+            "title": new_title,
+            "model": inherited_model,
+            "project_id": str((old_n or {}).get("project_id") or os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip(),
+            "project_name": entity_name,
+            "workspace_path": str((old_n or {}).get("workspace_path") or "").strip(),
+            "owned_paths": [],
+            "generation": next_gen,
+            "previous_chat_ids": prev_chat_list,
+            "status": "ACTIVE",
+            "updated_at": ts,
+        }
+        rebuild_protected_repos(reg)
+        holder["entity"] = dict(ent)
+        holder["regia_targets"] = []
+        for rr in ent.get("regia_roots") or []:
+            t = trees.get(rr) or {}
+            if not isinstance(t, dict) or t.get("status") == "CLOSED":
+                continue
+            aid = str(t.get("active_regia_id") or rr).strip()
+            anode = nodes.get(aid) or {}
+            if aid and not anode.get("superseded_by") and anode.get("status") not in ("DONE", "ARCHIVED"):
+                holder["regia_targets"].append((aid, str(anode.get("project_id") or t.get("project_id") or "").strip(), str(t.get("group_id") or "").strip()))
+        return reg
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _commit_director_switch)
+    write_protected_repos_snapshot(updated)
+
+    migrated_info = bridge_locks.migrate_unread_bridge_messages(old_id, new_id) if old_id else {"migrated_count": 0}
+    new_pid = str((updated.get("nodes") or {}).get(new_id, {}).get("project_id") or "").strip()
+    notified_regie = 0
+    for target_cid, target_pid, target_gid in holder.get("regia_targets") or []:
+        bridge_locks.write_bridge_message(
+            from_chat_id=new_id,
+            from_project_id=new_pid,
+            to_chat_id=target_cid,
+            to_project_id=target_pid,
+            kind="STATUS_UPDATE",
+            summary=(
+                f"Company Director rollover complete for {entity_name} ({entity_id}): "
+                f"new active Director is [{new_title}](conversation://{new_id}) (previous {old_id[:8] if old_id else 'none'})."
+            ),
+            group_id=target_gid,
+            hop_count=0,
+        )
+        notified_regie += 1
+
+    try:
+        adapters.send_notification(
+            cfg.BRAND_TITLE,
+            f"Director Rollover R{next_gen}",
+            f"Opened replacement Company Director for {entity_name}.",
+            priority="normal",
+        )
+    except Exception:
+        pass
+
+    archived_old = False
+    archive_warning = None
+    if archive_old and old_id:
+        try:
+            adapters._conv_rpc("UpdateConversation", {
+                "conversationId": old_id,
+                "annotations": {"archived": True, "pinned": False},
+            })
+            archived_old = True
+        except Exception as exc:
+            archive_warning = str(exc)
+
+    out = {
+        "status": "DIRECTOR_ROLLED_OVER",
+        "entity_id": entity_id,
+        "new_director_id": new_id,
+        "old_director_id": old_id,
+        "generation": next_gen,
+        "model": inherited_model,
+        "title": new_title,
+        "regia_roots": list(holder["entity"].get("regia_roots") or []),
+        "gates": dict(holder["entity"].get("gates") or {}),
+        "rollups": dict(holder["entity"].get("rollups") or {}),
+        "migrated_bridge_messages": migrated_info["migrated_count"],
+        "notified_regie": notified_regie,
+        "archived_old": archived_old,
+    }
+    if archive_warning:
+        out["archive_warning"] = archive_warning
+    print(json.dumps(out, ensure_ascii=False, indent=2) if getattr(args, "json", False) else json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def _discover_state_files(reg: dict, extra_state_dirs: list[str] | None = None) -> list[str]:
+    """Discovers GOD_MODE_STATE.json paths referenced in registry, runtime/projects, brain gm_* dirs, or explicit extras."""
+    seen: set[str] = set()
+    found: list[str] = []
+
+    def _add(p: str) -> None:
+        if not p:
+            return
+        ap = os.path.abspath(p)
+        if ap not in seen and os.path.isfile(ap):
+            seen.add(ap)
+            found.append(ap)
+
+    for sdir in extra_state_dirs or []:
+        _add(os.path.join(os.path.expanduser(sdir), "GOD_MODE_STATE.json"))
+    for t in (reg.get("trees") or {}).values():
+        if isinstance(t, dict) and t.get("state_dir"):
+            _add(os.path.join(str(t["state_dir"]), "GOD_MODE_STATE.json"))
+    proj_rt = os.path.join(cfg.RUNTIME_DIR, "projects")
+    if os.path.isdir(proj_rt):
+        for entry in os.listdir(proj_rt):
+            _add(os.path.join(proj_rt, entry, "GOD_MODE_STATE.json"))
+    if cfg.BRAIN_DIR and os.path.isdir(cfg.BRAIN_DIR):
+        rt_norm = os.path.abspath(cfg.RUNTIME_DIR)
+        br_norm = os.path.abspath(cfg.BRAIN_DIR)
+        home_gemini = os.path.abspath(os.path.expanduser("~/.gemini"))
+        # In isolated unit tests (RUNTIME_DIR under /tmp), avoid scanning real ~/.gemini/antigravity/brain
+        same_scope = rt_norm.startswith(home_gemini) == br_norm.startswith(home_gemini)
+        if same_scope:
+            try:
+                for chat_dir in os.listdir(cfg.BRAIN_DIR):
+                    cpath = os.path.join(cfg.BRAIN_DIR, chat_dir)
+                    if not os.path.isdir(cpath):
+                        continue
+                    for sub in os.listdir(cpath):
+                        if sub.startswith("gm_"):
+                            _add(os.path.join(cpath, sub, "GOD_MODE_STATE.json"))
+            except OSError:
+                pass
+    return sorted(found)
+
+
+def _resolve_live_successor(nodes: dict, start_id: str, root_id: str) -> str | None:
+    """Follows superseded_by chain or finds the highest-generation active regia node in the same tree."""
+    cur = start_id
+    visited: set[str] = set()
+    while cur and cur not in visited:
+        visited.add(cur)
+        n = nodes.get(cur)
+        if not isinstance(n, dict):
+            break
+        if not n.get("superseded_by") and n.get("status") not in ("ARCHIVED", "DONE"):
+            return cur
+        cur = str(n.get("superseded_by") or "").strip()
+
+    candidates = [
+        n for n in nodes.values()
+        if isinstance(n, dict)
+        and n.get("root_chat_id") == root_id
+        and str(n.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES
+        and not n.get("superseded_by")
+        and n.get("status") not in ("ARCHIVED", "DONE")
+    ]
+    if candidates:
+        candidates.sort(key=lambda x: (int(x.get("generation") or 1), str(x.get("updated_at") or "")), reverse=True)
+        return str(candidates[0].get("chat_id") or "").strip() or None
+    return None
+
+
+def _match_entity_for_tree(reg: dict, root_id: str, tree: dict) -> str | None:
+    """Finds an entity matching root_id by regia_roots, canonical repo_key, or shared project_id."""
+    entities = reg.get("entities") or {}
+    trees = reg.get("trees") or {}
+    for eid, ent in entities.items():
+        if isinstance(ent, dict) and root_id in (ent.get("regia_roots") or []):
+            return eid
+    t_ws = storage.normalize_path(str(tree.get("workspace_path") or ""))
+    t_rk = resolve_canonical_repo_key(t_ws) if t_ws else ""
+    t_pid = str(tree.get("project_id") or "").strip()
+    for eid, ent in entities.items():
+        if not isinstance(ent, dict):
+            continue
+        for rr in ent.get("regia_roots") or []:
+            rt = trees.get(rr) or {}
+            r_ws = storage.normalize_path(str(rt.get("workspace_path") or ""))
+            r_rk = resolve_canonical_repo_key(r_ws) if r_ws else ""
+            if t_rk and r_rk and t_rk == r_rk:
+                return eid
+            if t_pid and rt.get("project_id") == t_pid:
+                return eid
+    return None
+
+
+def run_hierarchy_audit(
+    *,
+    apply: bool = False,
+    include_live_api: bool = False,
+    extra_state_dirs: list[str] | None = None,
+) -> dict[str, Any]:
+    """Audits and optionally repairs broken regia, child, release_regia, orphan twin, and ghost-director links."""
+    reg = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    storage.normalize_registry_schema(reg)
+    nodes = reg.get("nodes") or {}
+    trees = reg.get("trees") or {}
+    entities = reg.get("entities") or {}
+    release_regias = reg.get("release_regias") or {}
+
+    issues: list[dict[str, Any]] = []
+    repairs: list[dict[str, Any]] = []
+
+    # 1. Active trees whose active_regia_id points to ARCHIVED / DONE / superseded / missing node
+    for root_id, tree in trees.items():
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            continue
+        aid = str(tree.get("active_regia_id") or root_id).strip()
+        anode = nodes.get(aid)
+        if anode is None or anode.get("status") in ("ARCHIVED", "DONE") or anode.get("superseded_by"):
+            issues.append({
+                "kind": "dead_active_regia",
+                "root_chat_id": root_id,
+                "active_regia_id": aid,
+                "node_status": anode.get("status") if isinstance(anode, dict) else "MISSING",
+                "superseded_by": anode.get("superseded_by") if isinstance(anode, dict) else None,
+            })
+
+    # 2. Active children whose parent_chat_id points to ARCHIVED / DONE / superseded / missing node
+    for cid, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if node.get("status") in ("ARCHIVED", "DONE") or node.get("superseded_by"):
+            continue
+        role_low = str(node.get("role") or "").strip().lower()
+        if role_low in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES):
+            continue
+        pid = str(node.get("parent_chat_id") or "").strip()
+        pnode = nodes.get(pid) if pid else None
+        if not pid or pnode is None or pnode.get("status") in ("ARCHIVED", "DONE") or pnode.get("superseded_by"):
+            issues.append({
+                "kind": "orphaned_active_child",
+                "chat_id": cid,
+                "root_chat_id": node.get("root_chat_id"),
+                "parent_chat_id": pid or None,
+                "parent_status": pnode.get("status") if isinstance(pnode, dict) else "MISSING",
+            })
+
+    # 3. release_regias pointing to ARCHIVED/missing nodes OR active trees/release_regias with entity_id: null
+    for pkey, rec in release_regias.items():
+        if not isinstance(rec, dict) or rec.get("status") == "CLOSED":
+            continue
+        aid = str(rec.get("active_regia_id") or "").strip()
+        anode = nodes.get(aid)
+        if anode is None or anode.get("status") in ("ARCHIVED", "DONE") or anode.get("superseded_by"):
+            issues.append({
+                "kind": "stale_release_regia",
+                "platform_key": pkey,
+                "root_chat_id": rec.get("root_chat_id"),
+                "active_regia_id": aid,
+                "node_status": anode.get("status") if isinstance(anode, dict) else "MISSING",
+            })
+        if not rec.get("entity_id"):
+            issues.append({
+                "kind": "unlinked_release_regia_entity",
+                "platform_key": pkey,
+                "root_chat_id": rec.get("root_chat_id"),
+                "matched_entity_id": _match_entity_for_tree(reg, str(rec.get("root_chat_id") or ""), trees.get(str(rec.get("root_chat_id") or "")) or {}),
+            })
+
+    for root_id, tree in trees.items():
+        if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+            continue
+        if not tree.get("entity_id") and entities:
+            issues.append({
+                "kind": "unlinked_tree_entity",
+                "root_chat_id": root_id,
+                "matched_entity_id": _match_entity_for_tree(reg, root_id, tree),
+            })
+
+    # 4. Orphaned twin R2 windows (GOD_MODE_STATE.json NOT_IN_REGISTRY, pending_self_rollover, duplicate active regia nodes, live LS orphans)
+    state_files = _discover_state_files(reg, extra_state_dirs=extra_state_dirs)
+    seen_orch_states: list[tuple[str, dict]] = []
+    for sf in state_files:
+        st = storage.read_json_safe(sf, {})
+        if not st or not isinstance(st, dict):
+            continue
+        seen_orch_states.append((sf, st))
+        orch_id = str(st.get("orchestrator_id") or "").strip()
+        if orch_id and orch_id not in nodes:
+            issues.append({
+                "kind": "orphan_rollover_twin",
+                "reason": "state_orchestrator_not_in_registry",
+                "state_file": sf,
+                "orchestrator_id": orch_id,
+                "root_orchestrator_id": st.get("root_orchestrator_id"),
+            })
+        if isinstance(st.get("pending_self_rollover"), dict) and st["pending_self_rollover"].get("to_id"):
+            issues.append({
+                "kind": "orphan_rollover_twin",
+                "reason": "dangling_pending_self_rollover",
+                "state_file": sf,
+                "pending": st["pending_self_rollover"],
+            })
+
+    regia_by_root: dict[str, list[str]] = {}
+    for cid, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES:
+            if not node.get("superseded_by") and node.get("status") not in ("ARCHIVED", "DONE"):
+                regia_by_root.setdefault(str(node.get("root_chat_id") or cid), []).append(cid)
+    for rid, cids in regia_by_root.items():
+        if len(cids) > 1:
+            issues.append({
+                "kind": "orphan_rollover_twin",
+                "reason": "multiple_active_regia_nodes",
+                "root_chat_id": rid,
+                "chat_ids": sorted(cids),
+            })
+
+    if include_live_api:
+        try:
+            resp = adapters._conv_rpc("ListConversations", {})
+            convs = resp.get("conversations") or []
+            active_gids = {
+                str(t.get("group_id") or "").strip(): rid
+                for rid, t in trees.items()
+                if isinstance(t, dict) and t.get("status") != "CLOSED" and t.get("group_id")
+            }
+            for cv in convs:
+                cid_cv = str(cv.get("id") or "").strip()
+                anns = cv.get("annotations") or {}
+                if not cid_cv or anns.get("archived"):
+                    continue
+                gid_cv = str(anns.get("conversationGroupId") or "").strip()
+                parsed_cv = naming.parse_chat_title(str(anns.get("title") or cv.get("title") or ""))
+                if gid_cv in active_gids and parsed_cv.get("role") in ("orchestrator", "release_orchestrator") and cid_cv not in nodes:
+                    issues.append({
+                        "kind": "orphan_rollover_twin",
+                        "reason": "live_conversation_not_in_registry",
+                        "chat_id": cid_cv,
+                        "group_id": gid_cv,
+                        "root_chat_id": active_gids[gid_cv],
+                    })
+        except Exception:
+            pass
+
+    # 5. Ghost Directors (old director nodes not marked superseded_by / ARCHIVED)
+    for cid, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("role") or "").strip().lower() not in naming.DIRECTOR_ROLES:
+            continue
+        eid = str(node.get("entity_id") or "").strip()
+        ent = entities.get(eid) if eid else None
+        if not isinstance(ent, dict):
+            continue
+        cur_dir = str(ent.get("director_chat_id") or "").strip()
+        if cur_dir and cur_dir != cid and (not node.get("superseded_by") or node.get("status") not in ("ARCHIVED", "CLOSED", "DONE")):
+            issues.append({
+                "kind": "ghost_director",
+                "chat_id": cid,
+                "entity_id": eid,
+                "active_director_chat_id": cur_dir,
+            })
+
+    if not apply:
+        return {
+            "status": "OK" if not issues else "ISSUES_FOUND",
+            "mode": "dry_run",
+            "issues_count": len(issues),
+            "issues": issues,
+            "repairs_count": 0,
+            "repairs": [],
+        }
+
+    # Apply repairs atomically
+    state_entity_syncs: list[tuple[str, str]] = []
+    child_notifications: list[tuple[str, str, str, str, str]] = []
+
+    for sf, st in seen_orch_states:
+        dirty_st = False
+        if isinstance(st.get("pending_self_rollover"), dict):
+            st.pop("pending_self_rollover", None)
+            dirty_st = True
+        if st.get("orchestrator_id") and st["orchestrator_id"] not in nodes:
+            from gm_core import orchestrator_planning as _op
+            _op._sync_tree_into_global_registry(st)
+            repairs.append({"kind": "synced_orphan_state_tree", "state_file": sf, "orchestrator_id": st["orchestrator_id"]})
+        if dirty_st:
+            storage.save_json_atomic(sf, st)
+            repairs.append({"kind": "cleared_pending_self_rollover", "state_file": sf})
+
+    def _repair_reg(cur: dict) -> dict:
+        storage.normalize_registry_schema(cur)
+        c_nodes = cur.setdefault("nodes", {})
+        c_trees = cur.setdefault("trees", {})
+        c_entities = cur.setdefault("entities", {})
+        ts = storage.now_iso()
+
+        # Repair Ghost Directors first
+        for cid, node in list(c_nodes.items()):
+            if not isinstance(node, dict) or str(node.get("role") or "").strip().lower() not in naming.DIRECTOR_ROLES:
+                continue
+            eid = str(node.get("entity_id") or "").strip()
+            ent = c_entities.get(eid) if eid else None
+            if isinstance(ent, dict):
+                cur_dir = str(ent.get("director_chat_id") or "").strip()
+                if cur_dir and cur_dir != cid and (not node.get("superseded_by") or node.get("status") not in ("ARCHIVED", "CLOSED", "DONE")):
+                    node["superseded_by"] = cur_dir
+                    node["status"] = "ARCHIVED"
+                    node["updated_at"] = ts
+                    repairs.append({"kind": "archived_ghost_director", "chat_id": cid, "entity_id": eid, "superseded_by": cur_dir})
+
+        # Repair duplicate active regia nodes on the same tree
+        active_regs: dict[str, list[dict]] = {}
+        for cid, node in c_nodes.items():
+            if isinstance(node, dict) and str(node.get("role") or "").strip().lower() in naming.ORCHESTRATOR_ROLES:
+                if not node.get("superseded_by") and node.get("status") not in ("ARCHIVED", "DONE"):
+                    active_regs.setdefault(str(node.get("root_chat_id") or cid), []).append(node)
+        for rid, reg_list in active_regs.items():
+            if len(reg_list) > 1:
+                reg_list.sort(key=lambda x: (int(x.get("generation") or 1), str(x.get("updated_at") or "")), reverse=True)
+                winner = str(reg_list[0]["chat_id"])
+                for loser in reg_list[1:]:
+                    lid = str(loser["chat_id"])
+                    loser["superseded_by"] = winner
+                    loser["status"] = "ARCHIVED"
+                    loser["updated_at"] = ts
+                    repairs.append({"kind": "superseded_duplicate_regia", "chat_id": lid, "superseded_by": winner, "root_chat_id": rid})
+                if rid in c_trees:
+                    c_trees[rid]["active_regia_id"] = winner
+
+        # Repair dead active_regia_id on active trees
+        for root_id, tree in c_trees.items():
+            if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+                continue
+            aid = str(tree.get("active_regia_id") or root_id).strip()
+            anode = c_nodes.get(aid)
+            if anode is None or anode.get("status") in ("ARCHIVED", "DONE") or anode.get("superseded_by"):
+                succ = _resolve_live_successor(c_nodes, aid, root_id)
+                if succ and succ != aid:
+                    tree["active_regia_id"] = succ
+                    tree["updated_at"] = ts
+                    repairs.append({"kind": "relinked_active_regia", "root_chat_id": root_id, "old_regia_id": aid, "new_regia_id": succ})
+                elif isinstance(anode, dict) and not anode.get("superseded_by"):
+                    has_live_kids = any(
+                        isinstance(cn, dict) and cn.get("root_chat_id") == root_id and cn.get("status") not in ("ARCHIVED", "DONE") and not cn.get("superseded_by")
+                        and str(cn.get("role") or "").strip().lower() not in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES)
+                        for cn in c_nodes.values()
+                    )
+                    if has_live_kids:
+                        anode["status"] = "ACTIVE"
+                        anode["updated_at"] = ts
+                        repairs.append({"kind": "reactivated_prematurely_archived_regia", "root_chat_id": root_id, "chat_id": aid})
+                    else:
+                        tree["status"] = "CLOSED"
+                        tree["updated_at"] = ts
+                        repairs.append({"kind": "closed_empty_dead_tree", "root_chat_id": root_id})
+
+        # Repair orphaned active children pointing to archived/superseded/missing parents
+        for cid, node in c_nodes.items():
+            if not isinstance(node, dict) or node.get("status") in ("ARCHIVED", "DONE") or node.get("superseded_by"):
+                continue
+            role_low = str(node.get("role") or "").strip().lower()
+            if role_low in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES):
+                continue
+            root_id = str(node.get("root_chat_id") or "").strip()
+            tree = c_trees.get(root_id) or {}
+            pid = str(node.get("parent_chat_id") or "").strip()
+            pnode = c_nodes.get(pid) if pid else None
+            if not pid or pnode is None or pnode.get("status") in ("ARCHIVED", "DONE") or pnode.get("superseded_by"):
+                target_parent = _resolve_live_successor(c_nodes, pid, root_id) if pid else None
+                if not target_parent:
+                    target_parent = str(tree.get("active_regia_id") or root_id).strip()
+                if target_parent and target_parent in c_nodes and target_parent != cid:
+                    node["parent_chat_id"] = target_parent
+                    node["updated_at"] = ts
+                    tp_node = c_nodes[target_parent]
+                    kids = tp_node.setdefault("children_ids", [])
+                    if cid not in kids:
+                        kids.append(cid)
+                    if isinstance(pnode, dict) and cid in (pnode.get("children_ids") or []):
+                        pnode["children_ids"] = [x for x in pnode["children_ids"] if x != cid]
+                    repairs.append({"kind": "relinked_orphaned_child", "chat_id": cid, "old_parent": pid, "new_parent": target_parent})
+                    child_notifications.append((
+                        target_parent,
+                        str(tp_node.get("project_id") or "").strip(),
+                        cid,
+                        str(node.get("project_id") or "").strip(),
+                        str(tree.get("group_id") or "").strip(),
+                    ))
+
+        # Repair unlinked entity_id on active trees & release_regias
+        for root_id, tree in c_trees.items():
+            if not isinstance(tree, dict) or tree.get("status") == "CLOSED":
+                continue
+            if not tree.get("entity_id"):
+                matched_eid = _match_entity_for_tree(cur, root_id, tree)
+                if matched_eid and isinstance(c_entities.get(matched_eid), dict):
+                    tree["entity_id"] = matched_eid
+                    tree["updated_at"] = ts
+                    ent_obj = c_entities[matched_eid]
+                    if root_id not in (ent_obj.get("regia_roots") or []):
+                        ent_obj.setdefault("regia_roots", []).append(root_id)
+                        ent_obj["updated_at"] = ts
+                    if tree.get("state_dir"):
+                        state_entity_syncs.append((str(tree["state_dir"]), matched_eid))
+                    repairs.append({"kind": "linked_tree_to_entity", "root_chat_id": root_id, "entity_id": matched_eid})
+
+        rebuild_protected_repos(cur)
+        repairs.append({"kind": "rebuilt_release_regias_and_protected_repos"})
+        return cur
+
+    updated = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _repair_reg)
+    write_protected_repos_snapshot(updated)
+    for sdir, eid in state_entity_syncs:
+        _sync_state_file_entity_id(sdir, eid)
+    for from_cid, from_pid, to_cid, to_pid, gid in child_notifications:
+        bridge_locks.write_bridge_message(
+            from_chat_id=from_cid,
+            from_project_id=from_pid,
+            to_chat_id=to_cid,
+            to_project_id=to_pid,
+            kind="STATUS_UPDATE",
+            summary=f"Hierarchy repaired: active parent is now {from_cid[:8]} ([Parent](conversation://{from_cid})).",
+            group_id=gid,
+            hop_count=0,
+        )
+
+    post_check = run_hierarchy_audit(apply=False, include_live_api=False, extra_state_dirs=extra_state_dirs)
+    return {
+        "status": "REPAIRED" if post_check["issues_count"] == 0 else "PARTIAL_REPAIR",
+        "mode": "apply",
+        "issues_found_before": len(issues),
+        "issues_before": issues,
+        "repairs_count": len(repairs),
+        "repairs": repairs,
+        "remaining_issues_count": post_check["issues_count"],
+        "remaining_issues": post_check["issues"],
+    }
+
+
+def cmd_hierarchy_audit(args: argparse.Namespace) -> int:
+    rep = run_hierarchy_audit(
+        apply=bool(getattr(args, "apply", False)),
+        include_live_api=bool(getattr(args, "live_api", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        print(f"Hierarchy Audit [{rep['status']}] (mode={rep['mode']}, repairs={rep['repairs_count']})")
+        items = rep.get("issues_before") if rep["mode"] == "apply" else rep.get("issues")
+        for iss in items or []:
+            print(f"  - {iss['kind']}: {json.dumps(iss, ensure_ascii=False)}")
+        if rep["mode"] == "apply" and rep.get("remaining_issues_count"):
+            print(f"  Remaining issues: {rep['remaining_issues_count']}")
+    return 0 if (rep["status"] in ("OK", "REPAIRED")) else 1
+

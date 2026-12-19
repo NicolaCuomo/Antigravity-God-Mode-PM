@@ -341,7 +341,7 @@ def _check_registry_integrity(reg_lib, repair: bool = False) -> dict[str, Any]:
         }
 
 
-def run_doctor(reg_lib, *, workspace: str | None = None, include_access: bool = False, repair: bool = False, mcp_config: str | None = None) -> dict[str, Any]:
+def run_doctor(reg_lib, *, workspace: str | None = None, include_access: bool = False, repair: bool = False, mcp_config: str | None = None, fix_hierarchy: bool = False, apply_hierarchy_fix: bool = False) -> dict[str, Any]:
     t0 = time.monotonic()
     lang = getattr(reg_lib, "DEFAULT_LANGUAGE", "en")
     py_ok = sys.version_info >= (3, 10)
@@ -410,9 +410,21 @@ def run_doctor(reg_lib, *, workspace: str | None = None, include_access: bool = 
         except Exception:
             pass
 
-    all_critical_ok = all(
-        checks[k]["ok"] for k in ("python", "hooks", "runtime_dir", "registry", "workspace")
-    )
+    if fix_hierarchy:
+        try:
+            from gm_core import entity_director
+            h_res = entity_director.run_hierarchy_audit(apply=bool(apply_hierarchy_fix))
+            checks["hierarchy"] = {
+                "ok": h_res["status"] in ("OK", "REPAIRED"),
+                **h_res,
+            }
+        except Exception as exc:
+            checks["hierarchy"] = {"ok": False, "status": "ERROR", "error": str(exc)[:180]}
+
+    critical_keys = ["python", "hooks", "runtime_dir", "registry", "workspace"]
+    if fix_hierarchy and "hierarchy" in checks:
+        critical_keys.append("hierarchy")
+    all_critical_ok = all(checks[k]["ok"] for k in critical_keys)
     elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
     return {
         "status": "OK" if all_critical_ok else "ISSUES_FOUND",
@@ -423,12 +435,16 @@ def run_doctor(reg_lib, *, workspace: str | None = None, include_access: bool = 
 
 
 def cmd_doctor(args, reg_lib) -> int:
+    fix_h = bool(getattr(args, "fix_hierarchy", False))
+    apply_h = bool(getattr(args, "apply", False))
     rep = run_doctor(
         reg_lib,
         workspace=getattr(args, "workspace", None),
         include_access=bool(getattr(args, "access", False)),
         repair=bool(getattr(args, "repair", False)),
         mcp_config=getattr(args, "mcp_config", None),
+        fix_hierarchy=fix_h,
+        apply_hierarchy_fix=apply_h,
     )
     if getattr(args, "json", False):
         print(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -447,6 +463,9 @@ def cmd_doctor(args, reg_lib) -> int:
         print(f"- Session: {ls['status']} (kill_switch={ls['kill_switch_active']})")
         if "access" in c:
             print(f"- Access: {c['access']['summary_line']}")
+        if "hierarchy" in c:
+            hr = c["hierarchy"]
+            print(f"- Hierarchy: {hr['status']} (mode={hr.get('mode')}, issues={hr.get('issues_count', hr.get('issues_found_before', 0))}, repairs={hr.get('repairs_count', 0)})")
     return 0 if rep["ok"] else 1
 
 

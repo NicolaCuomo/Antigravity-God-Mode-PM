@@ -31,7 +31,7 @@ _STATUS_BAR_MOD = _load_status_bar_module()
 compute_memory_metrics = _STATUS_BAR_MOD.compute_memory_metrics
 
 
-def _sync_tree_into_global_registry(state: dict) -> None:
+def _sync_tree_into_global_registry(state: dict, *, notify_sisters: bool = True) -> None:
     """Syncs local GOD_MODE_STATE.json into the global Matrioska registry."""
     root_id = state.get("root_orchestrator_id") or state["orchestrator_id"]
     active_regia_id = state["orchestrator_id"]
@@ -39,6 +39,7 @@ def _sync_tree_into_global_registry(state: dict) -> None:
     proj_name = state.get("project_title") or "Project"
     proj_tag = state.get("project_tag") or naming.make_project_tag(proj_name)
     ws_path = state.get("workspace_path") or ""
+    regia_changes: list[tuple[str, str, str]] = []
 
     def _mutate(reg: dict) -> dict:
         trees = reg.setdefault("trees", {})
@@ -247,12 +248,21 @@ def _sync_tree_into_global_registry(state: dict) -> None:
                     nodes[old_c]["status"] = "ARCHIVED"
                     nodes[old_c]["superseded_by"] = cid
         from gm_core import entity_director
-        entity_director.rebuild_protected_repos(reg)
+        entity_director.rebuild_protected_repos(reg, changes_out=regia_changes)
         return reg
 
     updated_reg = storage.update_json_locked(cfg.REGISTRY_PATH, storage.empty_registry(), _mutate)
     from gm_core import entity_director
     entity_director.write_protected_repos_snapshot(updated_reg)
+    if notify_sisters and regia_changes:
+        for ch_root, ch_old, ch_new in regia_changes:
+            entity_director.notify_sister_regie_of_regia_change(
+                updated_reg,
+                root_id=ch_root,
+                old_regia_id=ch_old,
+                new_regia_id=ch_new,
+                reason="RELEASE_REGIA_SYNC",
+            )
 
 
 

@@ -203,8 +203,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--workspace", default=None, help="Workspace path to verify (defaults to current working directory)")
     p_doc.add_argument("--access", action="store_true", help="Include validated access traffic-light & MCP server names")
     p_doc.add_argument("--repair", action="store_true", help="Back up and reset registry.json if corrupted")
+    p_doc.add_argument("--fix-hierarchy", action="store_true", help="Run hierarchy integrity audit (dry-run by default; pair with --apply to repair)")
+    p_doc.add_argument("--apply", action="store_true", help="Apply repairs when paired with --fix-hierarchy")
     p_doc.add_argument("--mcp-config", default=None, help="Optional mcp_config.json path override")
     p_doc.add_argument("--json", action="store_true")
+
+    p_haud = sub.add_parser("hierarchy-audit", help="Audit and optionally repair broken regia, child, release_regia, orphan twin, and ghost-director links")
+    p_haud.add_argument("--dry-run", action="store_true", help="Inspect hierarchy without modifying registry (default)")
+    p_haud.add_argument("--apply", action="store_true", help="Repair broken hierarchy links atomically")
+    p_haud.add_argument("--live-api", action="store_true", help="Also query ListConversations for un-registered twin orchestrator windows")
+    p_haud.add_argument("--json", action="store_true")
 
     p_accrec = sub.add_parser("access-record", help="Record validated service login state (zero passwords/cookies)")
     p_accrec.add_argument("--service", required=True, help="Service name (e.g. heygen, google_flow, gmail)")
@@ -338,6 +346,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ddec.add_argument("--note", default="")
     p_ddec.add_argument("--json", action="store_true")
 
+    p_droll = sub.add_parser("director-rollover", help="Safely roll over a **D Company Director chat preserving entity roots, gates, rollups, and inbox")
+    p_droll.add_argument("--entity-id", required=True)
+    p_droll.add_argument("--handover", required=True)
+    p_droll.add_argument("--reason", default="")
+    p_droll.add_argument("--model", default=None)
+    p_droll.add_argument("--archive-old", action="store_true", help="Explicitly archive old Director window as final try/except step")
+    p_droll.add_argument("--json", action="store_true")
+
     p_tsrv = sub.add_parser("tablet-serve", help="Start standalone Company Director loopback server for Android/tablet")
     p_tsrv.add_argument("--port", type=int, default=4517)
     p_tsrv.add_argument("--host", default="127.0.0.1")
@@ -392,6 +408,7 @@ def main() -> int:
         "list-snapshots": deploy.cmd_list_snapshots,
         "rollback": deploy.cmd_rollback,
         "doctor": tools.cmd_doctor,
+        "hierarchy-audit": entity_director.cmd_hierarchy_audit,
         "access-record": tools.cmd_access_record,
         "access-status": tools.cmd_access_status,
         "bootstrap": tools.cmd_bootstrap,
@@ -412,6 +429,7 @@ def main() -> int:
         "refinery-check": entity_director.cmd_refinery_check,
         "director-hold": entity_director.cmd_director_hold,
         "director-decide": entity_director.cmd_director_decide,
+        "director-rollover": entity_director.cmd_director_rollover,
         "tablet-serve": entity_director.cmd_tablet_serve,
         "release-regia-set": entity_director.cmd_release_regia_set,
         "release-regia-status": entity_director.cmd_release_regia_status,

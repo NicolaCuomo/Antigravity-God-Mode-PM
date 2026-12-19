@@ -290,66 +290,204 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 
-def cmd_rollover(args: argparse.Namespace) -> int:
-    state_path, state = storage.load_state(args.state_dir)
-    if args.use_self and args.workstream:
-        raise ValueError("Use '--self' OR '--workstream <slug>', not both.")
-    if not args.use_self and not args.workstream:
-        raise ValueError("Provide '--workstream <slug>' or '--self'.")
+def _notify_children_and_sisters_of_regia_change(
+    state: dict,
+    old_regia_id: str,
+    new_regia_id: str,
+    *,
+    reason: str = "",
+) -> dict[str, int]:
+    """Silently notifies active tree descendants and active sister Regie via bridge STATUS_UPDATE."""
+    reg = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    nodes = reg.get("nodes") or {}
+    root_id = str(state.get("root_orchestrator_id") or new_regia_id).strip()
+    tree = (reg.get("trees") or {}).get(root_id) or {}
+    group_id = str(tree.get("group_id") or state.get("group_id") or "").strip()
+    new_node = nodes.get(new_regia_id) or {}
+    new_pid = str(new_node.get("project_id") or state.get("project_id") or "").strip()
 
-    reason = (args.reason or "Context saturation / compaction threshold reached").strip()
-    force_slugs = {args.workstream} if (getattr(args, "align_project", False) and args.workstream) else None
-    pid_aligned = adapters._align_state_project_id(state, force_align_slugs=force_slugs)
+    notified_children = 0
+    for cid, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        if node.get("root_chat_id") != root_id or cid == new_regia_id:
+            continue
+        if node.get("superseded_by") or node.get("status") in ("DONE", "ARCHIVED"):
+            continue
+        role_low = str(node.get("role") or "").strip().lower()
+        if role_low in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES):
+            continue
+        bridge_locks.write_bridge_message(
+            from_chat_id=new_regia_id,
+            from_project_id=new_pid,
+            to_chat_id=cid,
+            to_project_id=str(node.get("project_id") or "").strip(),
+            kind="STATUS_UPDATE",
+            summary=(
+                f"Active Orchestrator changed ({old_regia_id[:8]} -> {new_regia_id[:8]}): "
+                f"send all future reports and handoffs to [{new_node.get('title') or new_regia_id[:8]}](conversation://{new_regia_id})."
+                + (f" Reason: {reason}" if reason else "")
+            ),
+            group_id=group_id,
+            hop_count=0,
+        )
+        notified_children += 1
+
+    from gm_core import entity_director
+    notified_sisters = entity_director.notify_sister_regie_of_regia_change(
+        reg,
+        root_id=root_id,
+        old_regia_id=old_regia_id,
+        new_regia_id=new_regia_id,
+        reason=reason,
+    )
+    return {"notified_children": notified_children, "notified_sisters": notified_sisters}
+
+
+def _notify_grandchildren_of_parent_change(
+    state: dict,
+    old_child_id: str,
+    new_child_id: str,
+) -> int:
+    """Silently notifies active grandchildren when their parent child chat rolls over."""
+    if not old_child_id or not new_child_id or old_child_id == new_child_id:
+        return 0
+    reg = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    nodes = reg.get("nodes") or {}
+    root_id = str(state.get("root_orchestrator_id") or state.get("orchestrator_id") or "").strip()
+    new_node = nodes.get(new_child_id) or {}
+    new_pid = str(new_node.get("project_id") or state.get("project_id") or "").strip()
+    group_id = str(state.get("group_id") or "").strip()
+    count = 0
+    for gid, gnode in nodes.items():
+        if not isinstance(gnode, dict) or gid == new_child_id:
+            continue
+        if gnode.get("root_chat_id") != root_id:
+            continue
+        if gnode.get("superseded_by") or gnode.get("status") in ("DONE", "ARCHIVED"):
+            continue
+        if gnode.get("parent_chat_id") != new_child_id:
+            continue
+        bridge_locks.write_bridge_message(
+            from_chat_id=new_child_id,
+            from_project_id=new_pid,
+            to_chat_id=gid,
+            to_project_id=str(gnode.get("project_id") or "").strip(),
+            kind="STATUS_UPDATE",
+            summary=(
+                f"Parent workstream rolled over ({old_child_id[:8]} -> {new_child_id[:8]}): "
+                f"report to [{new_node.get('title') or new_child_id[:8]}](conversation://{new_child_id})."
+            ),
+            group_id=group_id,
+            hop_count=0,
+        )
+        count += 1
+    return count
+
+
+def _count_unrelinked_active_children(reg: dict, regia_id: str) -> list[str]:
+    """Returns active non-superseded child chat IDs whose parent_chat_id still points to regia_id."""
+    out: list[str] = []
+    for cid, n in (reg.get("nodes") or {}).items():
+        if not isinstance(n, dict) or cid == regia_id:
+            continue
+        if n.get("parent_chat_id") != regia_id:
+            continue
+        if n.get("superseded_by") or n.get("status") in ("DONE", "ARCHIVED"):
+            continue
+        role_low = str(n.get("role") or "").strip().lower()
+        if role_low not in (*naming.ORCHESTRATOR_ROLES, *naming.DIRECTOR_ROLES):
+            out.append(cid)
+    return out
+
+
+def _execute_self_rollover(args: argparse.Namespace, state_path: str, state: dict, reason: str) -> int:
+    handover_orch = os.path.join(state["state_dir"], "HANDOVER_0_orchestrator.md")
+    hdoc.verify_handover_non_empty(handover_orch)
     reg_before = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
     reg_nodes_before = reg_before.get("nodes") or {}
     root_id_state = state.get("root_orchestrator_id") or state["orchestrator_id"]
+    old_id = state["orchestrator_id"]
+    old_orch_node = reg_nodes_before.get(old_id) or {}
+    caller_cid = str(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
 
-    if args.use_self:
-        handover_orch = os.path.join(state["state_dir"], "HANDOVER_0_orchestrator.md")
-        hdoc.verify_handover_non_empty(handover_orch)
-        old_id = state["orchestrator_id"]
-        old_orch_node = reg_nodes_before.get(old_id) or {}
-        state["regia_owned_paths"] = hdoc._merge_owned_paths(
-            state.get("regia_owned_paths"),
-            old_orch_node.get("owned_paths"),
-        )
-        next_gen = len(state.get("previous_orchestrator_ids") or []) + 2
-        inherited_model = naming.resolve_rollover_model(old_id, state.get("regia_model"))
-        proj_tag = state.get("project_tag") or naming.make_project_tag(state["project_title"], 16)
-        roll_dcode = naming.compact_date_code()
-        regia_topic = (
-            state.get("regia_topic")
-            or state.get("regia_formatted_title")
-            or old_orch_node.get("title")
-            or state["project_title"]
-        )
-        from gm_core import entity_director
-        is_rel_regia = (
-            entity_director.is_root_active_release_regia(reg_before, root_id_state)
-            or str(old_orch_node.get("role") or "").strip().lower() in naming.RELEASE_ROLES
-        )
-        orch_title_role = "release_regia" if is_rel_regia else "regia"
-        new_title = naming.format_chat_title(
-            state["project_title"],
-            orch_title_role,
-            "custom",
-            regia_topic,
-            generation=next_gen,
-            project_tag=proj_tag,
-            seq_label="*0",
-            date_code=roll_dcode,
-        )
-        tags = naming.format_chat_tags(
-            state["group_id"],
-            state["project_title"],
-            "regia",
-            "custom",
-            "regia",
-            generation=next_gen,
-            project_tag=proj_tag,
-            seq_label="*0",
-            date_code=roll_dcode,
-        )
+    # Anti-twin idempotency guard: block duplicate R2 creation on stale retry or interrupted rollover
+    reuse_id = ""
+    sup_id = str(old_orch_node.get("superseded_by") or "").strip()
+    if sup_id and (reg_nodes_before.get(sup_id) or {}).get("status") not in ("DONE", "ARCHIVED"):
+        reuse_id = sup_id
+    if not reuse_id:
+        last_sr = state.get("last_self_rollover") if isinstance(state.get("last_self_rollover"), dict) else {}
+        last_to = str(last_sr.get("to_id") or "").strip()
+        last_recent = (time.time() - float(last_sr.get("ts") or 0.0)) < 60.0
+        same_reason = str(last_sr.get("reason") or "") == reason
+        tr_path = adapters.get_transcript_path(old_id) if old_id else ""
+        has_activity = bool(tr_path and os.path.exists(tr_path) and os.path.getsize(tr_path) > 0)
+        if last_to and last_to == old_id and last_recent and same_reason and not has_activity:
+            reuse_id = old_id
+    if reuse_id:
+        reuse_node = reg_nodes_before.get(reuse_id) or {}
+        print(json.dumps({
+            "new_chat_id": reuse_id,
+            "archived_chat_id": (reuse_node.get("previous_chat_ids") or [old_id])[-1] if reuse_id == old_id else old_id,
+            "orchestrator_id": reuse_id,
+            "generation": int(reuse_node.get("generation") or len(state.get("previous_orchestrator_ids") or []) + 1),
+            "model": state.get("regia_model") or reuse_node.get("model") or "pro",
+            "title": state.get("regia_formatted_title") or reuse_node.get("title") or "",
+            "owned_paths": list(state.get("regia_owned_paths") or []),
+            "migrated_bridge_messages": 0,
+            "idempotent_reuse": True,
+        }, ensure_ascii=False))
+        return 0
+
+    state["regia_owned_paths"] = hdoc._merge_owned_paths(
+        state.get("regia_owned_paths"),
+        old_orch_node.get("owned_paths"),
+    )
+    next_gen = len(state.get("previous_orchestrator_ids") or []) + 2
+    inherited_model = naming.resolve_rollover_model(old_id, state.get("regia_model"))
+    proj_tag = state.get("project_tag") or naming.make_project_tag(state["project_title"], 16)
+    roll_dcode = naming.compact_date_code()
+    regia_topic = (
+        state.get("regia_topic")
+        or state.get("regia_formatted_title")
+        or old_orch_node.get("title")
+        or state["project_title"]
+    )
+    from gm_core import entity_director
+    is_rel_regia = (
+        entity_director.is_root_active_release_regia(reg_before, root_id_state)
+        or str(old_orch_node.get("role") or "").strip().lower() in naming.RELEASE_ROLES
+    )
+    orch_title_role = "release_regia" if is_rel_regia else "regia"
+    new_title = naming.format_chat_title(
+        state["project_title"],
+        orch_title_role,
+        "custom",
+        regia_topic,
+        generation=next_gen,
+        project_tag=proj_tag,
+        seq_label="*0",
+        date_code=roll_dcode,
+    )
+    tags = naming.format_chat_tags(
+        state["group_id"],
+        state["project_title"],
+        "regia",
+        "custom",
+        "regia",
+        generation=next_gen,
+        project_tag=proj_tag,
+        seq_label="*0",
+        date_code=roll_dcode,
+    )
+
+    pending = state.get("pending_self_rollover") if isinstance(state.get("pending_self_rollover"), dict) else {}
+    pending_to = str(pending.get("to_id") or "").strip()
+    pending_recent = (time.time() - float(pending.get("ts") or 0.0)) < 300.0
+    if pending_to and pending.get("from_id") == old_id and pending_recent:
+        new_id = pending_to
+    else:
         payload = {
             "title": new_title,
             "model": inherited_model,
@@ -367,136 +505,264 @@ def cmd_rollover(args: argparse.Namespace) -> int:
         new_id = conv.get("id")
         if not new_id:
             raise RuntimeError(f"Orchestrator rollover failed: {created}")
+        state["pending_self_rollover"] = {
+            "from_id": old_id,
+            "to_id": new_id,
+            "generation": next_gen,
+            "ts": time.time(),
+        }
+        storage.save_json_atomic(state_path, state)
+
+    try:
         adapters._conv_rpc("UpdateConversation", {
             "conversationId": new_id,
             "annotations": {"title": new_title, "conversationGroupId": state["group_id"], "tags": tags, "pinned": True},
         })
-        adapters._conv_rpc("UpdateConversation", {
-            "conversationId": old_id,
-            "annotations": {"archived": True, "pinned": False},
-        })
-        state.setdefault("previous_orchestrator_ids", []).append(old_id)
-        state["orchestrator_id"] = new_id
-        state["regia_formatted_title"] = new_title
-        state["regia_model"] = inherited_model
-        migrated_info = bridge_locks.migrate_unread_bridge_messages(old_id, new_id)
-        storage.save_json_atomic(state_path, state)
-        planning._sync_tree_into_global_registry(state)
-        hdoc.write_master_map(state)
+    except Exception:
+        pass
+
+    prev_list = state.setdefault("previous_orchestrator_ids", [])
+    if old_id not in prev_list:
+        prev_list.append(old_id)
+    state["orchestrator_id"] = new_id
+    state["regia_formatted_title"] = new_title
+    state["regia_model"] = inherited_model
+    state.pop("pending_self_rollover", None)
+    state["last_self_rollover"] = {
+        "from_id": old_id,
+        "to_id": new_id,
+        "generation": next_gen,
+        "reason": reason,
+        "ts": time.time(),
+    }
+    state["updated_at"] = storage.now_iso()
+
+    migrated_info = bridge_locks.migrate_unread_bridge_messages(old_id, new_id)
+    storage.save_json_atomic(state_path, state)
+    planning._sync_tree_into_global_registry(state, notify_sisters=False)
+    hdoc.write_master_map(state)
+    notify_counts = _notify_children_and_sisters_of_regia_change(state, old_id, new_id, reason=reason)
+    try:
         adapters.send_notification(
             cfg.BRAND_TITLE, f"Orchestrator Rollover R{next_gen}",
             f"Opened new Orchestrator chat ({naming.human_model_label(inherited_model)}).",
             priority="normal",
         )
-        print(json.dumps({
-            "new_chat_id": new_id,
-            "archived_chat_id": old_id,
-            "orchestrator_id": new_id,
-            "generation": next_gen,
-            "model": inherited_model,
-            "title": new_title,
-            "owned_paths": list(state.get("regia_owned_paths") or []),
-            "migrated_bridge_messages": migrated_info["migrated_count"],
-        }, ensure_ascii=False))
-        return 0
+    except Exception:
+        pass
 
-    target = next((c for c in state.get("cantieri", []) if c["slug"] == args.workstream), None)
-    if target is None:
-        reg_match = next(
-            (
-                n for n in reg_nodes_before.values()
-                if n.get("root_chat_id") == root_id_state
-                and n.get("slug") == args.workstream
-                and str(n.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES
-                and not n.get("superseded_by")
-            ),
-            None,
+    # Archive old_id ONLY as the very final step inside try/except after verifying all active children were re-linked
+    reg_after = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+    unrelinked = _count_unrelinked_active_children(reg_after, old_id)
+    archive_warning = None
+    if unrelinked:
+        archive_warning = (
+            f"Blocked archiving {old_id[:8]} because active child chats remain linked to it: {', '.join(unrelinked)}"
         )
-        if reg_match is not None:
-            seq_n = int(reg_match.get("seq_num") or 1)
-            target = {
-                "index": seq_n,
-                "slug": reg_match.get("slug") or args.workstream,
-                "domain": reg_match.get("domain") or "custom",
-                "title": reg_match.get("topic_summary") or reg_match.get("title") or args.workstream,
-                "model": reg_match.get("model") or "pro",
-                "owned_paths": list(reg_match.get("owned_paths") or []),
-                "read_paths": [],
-                "skills": [],
-                "forbidden_domains": [],
-                "first_step": reg_match.get("topic_summary") or "Continue workstream inside owned_paths.",
-                "notes": "",
-                "target_project_id": reg_match.get("project_id") or state.get("project_id"),
-                "target_workspace": reg_match.get("workspace_path") or state.get("workspace_path"),
-                "target_project_name": reg_match.get("project_name") or state["project_title"],
-                "project_tag": reg_match.get("project_tag") or state.get("project_tag"),
-                "seq_num": seq_n,
-                "seq_label": reg_match.get("seq_label") or f"*{seq_n}",
-                "date_code": reg_match.get("date_code"),
-                "generation": int(reg_match.get("generation") or 1),
-                "chat_id": reg_match.get("chat_id"),
-                "handover_path": reg_match.get("handover_path") or "",
-                "previous_chat_ids": list(reg_match.get("previous_chat_ids") or []),
-            }
-            state.setdefault("cantieri", []).append(target)
-    if target is None:
-        raise ValueError(f"Workstream '{args.workstream}' not found in GOD_MODE_STATE.json")
+    else:
+        try:
+            adapters._conv_rpc("UpdateConversation", {
+                "conversationId": old_id,
+                "annotations": {"archived": True, "pinned": False},
+            })
+        except Exception as exc:
+            archive_warning = str(exc)
 
-    old_id = target.get("chat_id")
-    old_node = reg_nodes_before.get(old_id) or {}
-    target["owned_paths"] = hdoc._merge_owned_paths(
-        target.get("owned_paths"),
-        old_node.get("owned_paths"),
-        *[reg_nodes_before.get(pid_old, {}).get("owned_paths") for pid_old in (target.get("previous_chat_ids") or [])],
-    )
-    handover_path = target.get("handover_path") or os.path.join(state["state_dir"], f"HANDOVER_{target['index']}_{target['slug']}.md")
-    hdoc.verify_handover_non_empty(handover_path)
-
-    git_snap = ""
-    if target.get("domain") in cfg.HEAVY_CODING_DOMAINS:
-        git_snap = hdoc.collect_git_owned_snapshot(
-            target.get("target_workspace") or state.get("workspace_path"),
-            target.get("owned_paths") or [],
-        )
-
-    target["model"] = naming.resolve_rollover_model(old_id, target.get("model"))
-    target["generation"] = int(target.get("generation") or 1) + 1
-    if old_id:
-        target.setdefault("previous_chat_ids", []).append(old_id)
-    planning._spawn_one_cantiere(state, target, git_snapshot=git_snap)
-    migrated_info = bridge_locks.migrate_unread_bridge_messages(old_id, target["chat_id"]) if old_id else {"migrated_count": 0}
-    if old_id:
-        adapters._conv_rpc("UpdateConversation", {
-            "conversationId": old_id,
-            "annotations": {"archived": True, "pinned": False},
-        })
-    state["updated_at"] = storage.now_iso()
-    storage.save_json_atomic(state_path, state)
-    planning._sync_tree_into_global_registry(state)
-    hdoc.write_master_map(state)
-    adapters.send_notification(
-        cfg.BRAND_TITLE,
-        f"Rollover {target['slug']} R{target['generation']}",
-        f"Opened replacement window ({naming.human_model_label(target['model'])}).",
-        priority="normal",
-    )
-    out_roll = {
-        "new_chat_id": target["chat_id"],
+    out_self = {
+        "new_chat_id": new_id,
         "archived_chat_id": old_id,
-        "orchestrator_id": state["orchestrator_id"],
-        "project_id": target.get("target_project_id") or state.get("project_id") or "",
-        "generation": target["generation"],
-        "model": target["model"],
-        "title": target.get("formatted_title"),
-        "owned_paths": list(target.get("owned_paths") or []),
-        "git_snapshot_included": bool(git_snap),
+        "orchestrator_id": new_id,
+        "generation": next_gen,
+        "model": inherited_model,
+        "title": new_title,
+        "owned_paths": list(state.get("regia_owned_paths") or []),
         "migrated_bridge_messages": migrated_info["migrated_count"],
-        "reason": reason,
+        "notified_children": notify_counts["notified_children"],
+        "notified_sisters": notify_counts["notified_sisters"],
     }
-    if pid_aligned:
-        out_roll["project_id_aligned"] = pid_aligned
-    print(json.dumps(out_roll, ensure_ascii=False))
+    if archive_warning:
+        out_self["archive_warning"] = archive_warning
+    print(json.dumps(out_self, ensure_ascii=False))
     return 0
+
+
+def cmd_rollover(args: argparse.Namespace) -> int:
+    state_path = os.path.join(os.path.abspath(os.path.expanduser(args.state_dir)), "GOD_MODE_STATE.json")
+    with storage.file_lock(state_path):
+        state_path, state = storage.load_state(args.state_dir)
+        if args.use_self and args.workstream:
+            raise ValueError("Use '--self' OR '--workstream <slug>', not both.")
+        if not args.use_self and not args.workstream:
+            raise ValueError("Provide '--workstream <slug>' or '--self'.")
+
+        reason = (args.reason or "Context saturation / compaction threshold reached").strip()
+        if args.use_self:
+            adapters._align_state_project_id(state)
+            return _execute_self_rollover(args, state_path, state, reason)
+
+        force_slugs = {args.workstream} if (getattr(args, "align_project", False) and args.workstream) else None
+        pid_aligned = adapters._align_state_project_id(state, force_align_slugs=force_slugs)
+        reg_before = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+        reg_nodes_before = reg_before.get("nodes") or {}
+        root_id_state = state.get("root_orchestrator_id") or state["orchestrator_id"]
+
+        target = next((c for c in state.get("cantieri", []) if c["slug"] == args.workstream), None)
+        if target is None:
+            reg_match = next(
+                (
+                    n for n in reg_nodes_before.values()
+                    if n.get("root_chat_id") == root_id_state
+                    and n.get("slug") == args.workstream
+                    and str(n.get("role") or "").strip().lower() not in naming.ORCHESTRATOR_ROLES
+                    and not n.get("superseded_by")
+                ),
+                None,
+            )
+            if reg_match is not None:
+                seq_n = int(reg_match.get("seq_num") or 1)
+                target = {
+                    "index": seq_n,
+                    "slug": reg_match.get("slug") or args.workstream,
+                    "domain": reg_match.get("domain") or "custom",
+                    "title": reg_match.get("topic_summary") or reg_match.get("title") or args.workstream,
+                    "model": reg_match.get("model") or "pro",
+                    "owned_paths": list(reg_match.get("owned_paths") or []),
+                    "read_paths": [],
+                    "skills": [],
+                    "forbidden_domains": [],
+                    "first_step": reg_match.get("topic_summary") or "Continue workstream inside owned_paths.",
+                    "notes": "",
+                    "target_project_id": reg_match.get("project_id") or state.get("project_id"),
+                    "target_workspace": reg_match.get("workspace_path") or state.get("workspace_path"),
+                    "target_project_name": reg_match.get("project_name") or state["project_title"],
+                    "project_tag": reg_match.get("project_tag") or state.get("project_tag"),
+                    "seq_num": seq_n,
+                    "seq_label": reg_match.get("seq_label") or f"*{seq_n}",
+                    "date_code": reg_match.get("date_code"),
+                    "generation": int(reg_match.get("generation") or 1),
+                    "chat_id": reg_match.get("chat_id"),
+                    "handover_path": reg_match.get("handover_path") or "",
+                    "previous_chat_ids": list(reg_match.get("previous_chat_ids") or []),
+                }
+                state.setdefault("cantieri", []).append(target)
+        if target is None:
+            raise ValueError(f"Workstream '{args.workstream}' not found in GOD_MODE_STATE.json")
+
+        old_id = target.get("chat_id")
+        old_node = reg_nodes_before.get(old_id) or {}
+        reuse_child_id = ""
+        if old_id:
+            sup_c = str(old_node.get("superseded_by") or "").strip()
+            if sup_c and (reg_nodes_before.get(sup_c) or {}).get("status") not in ("DONE", "ARCHIVED"):
+                reuse_child_id = sup_c
+        if not reuse_child_id and old_id:
+            last_cr = target.get("last_rollover") if isinstance(target.get("last_rollover"), dict) else {}
+            if (
+                last_cr.get("to_id") == old_id
+                and (time.time() - float(last_cr.get("ts") or 0.0)) < 60.0
+                and str(last_cr.get("reason") or "") == reason
+            ):
+                tr_c = adapters.get_transcript_path(old_id)
+                if not (tr_c and os.path.exists(tr_c) and os.path.getsize(tr_c) > 0):
+                    reuse_child_id = old_id
+        if reuse_child_id:
+            print(json.dumps({
+                "new_chat_id": reuse_child_id,
+                "archived_chat_id": old_id,
+                "orchestrator_id": state["orchestrator_id"],
+                "project_id": target.get("target_project_id") or state.get("project_id") or "",
+                "generation": int(target.get("generation") or 1),
+                "model": target.get("model") or "pro",
+                "title": target.get("formatted_title"),
+                "owned_paths": list(target.get("owned_paths") or []),
+                "git_snapshot_included": False,
+                "migrated_bridge_messages": 0,
+                "reason": reason,
+                "idempotent_reuse": True,
+            }, ensure_ascii=False))
+            return 0
+
+        target["owned_paths"] = hdoc._merge_owned_paths(
+            target.get("owned_paths"),
+            old_node.get("owned_paths"),
+            *[reg_nodes_before.get(pid_old, {}).get("owned_paths") for pid_old in (target.get("previous_chat_ids") or [])],
+        )
+        handover_path = target.get("handover_path") or os.path.join(state["state_dir"], f"HANDOVER_{target['index']}_{target['slug']}.md")
+        hdoc.verify_handover_non_empty(handover_path)
+
+        git_snap = ""
+        if target.get("domain") in cfg.HEAVY_CODING_DOMAINS:
+            git_snap = hdoc.collect_git_owned_snapshot(
+                target.get("target_workspace") or state.get("workspace_path"),
+                target.get("owned_paths") or [],
+            )
+
+        target["model"] = naming.resolve_rollover_model(old_id, target.get("model"))
+        target["generation"] = int(target.get("generation") or 1) + 1
+        if old_id and old_id not in (target.get("previous_chat_ids") or []):
+            target.setdefault("previous_chat_ids", []).append(old_id)
+        planning._spawn_one_cantiere(state, target, git_snapshot=git_snap)
+        migrated_info = bridge_locks.migrate_unread_bridge_messages(old_id, target["chat_id"]) if old_id else {"migrated_count": 0}
+        target["last_rollover"] = {
+            "from_id": old_id,
+            "to_id": target["chat_id"],
+            "generation": target["generation"],
+            "reason": reason,
+            "ts": time.time(),
+        }
+        state["updated_at"] = storage.now_iso()
+        storage.save_json_atomic(state_path, state)
+        planning._sync_tree_into_global_registry(state)
+        hdoc.write_master_map(state)
+        notified_grandchildren = _notify_grandchildren_of_parent_change(state, old_id or "", target["chat_id"])
+        try:
+            adapters.send_notification(
+                cfg.BRAND_TITLE,
+                f"Rollover {target['slug']} R{target['generation']}",
+                f"Opened replacement window ({naming.human_model_label(target['model'])}).",
+                priority="normal",
+            )
+        except Exception:
+            pass
+
+        # Archive old_id ONLY as the very final step inside try/except
+        archive_warning = None
+        if old_id:
+            reg_after = storage.read_json_safe(cfg.REGISTRY_PATH, storage.empty_registry())
+            unrelinked_gc = _count_unrelinked_active_children(reg_after, old_id)
+            if unrelinked_gc:
+                archive_warning = (
+                    f"Blocked archiving {old_id[:8]} because active descendants remain linked to it: {', '.join(unrelinked_gc)}"
+                )
+            else:
+                try:
+                    adapters._conv_rpc("UpdateConversation", {
+                        "conversationId": old_id,
+                        "annotations": {"archived": True, "pinned": False},
+                    })
+                except Exception as exc:
+                    archive_warning = str(exc)
+
+        out_roll = {
+            "new_chat_id": target["chat_id"],
+            "archived_chat_id": old_id,
+            "orchestrator_id": state["orchestrator_id"],
+            "project_id": target.get("target_project_id") or state.get("project_id") or "",
+            "generation": target["generation"],
+            "model": target["model"],
+            "title": target.get("formatted_title"),
+            "owned_paths": list(target.get("owned_paths") or []),
+            "git_snapshot_included": bool(git_snap),
+            "migrated_bridge_messages": migrated_info["migrated_count"],
+            "notified_grandchildren": notified_grandchildren,
+            "reason": reason,
+        }
+        if archive_warning:
+            out_roll["archive_warning"] = archive_warning
+        if pid_aligned:
+            out_roll["project_id_aligned"] = pid_aligned
+        print(json.dumps(out_roll, ensure_ascii=False))
+        return 0
 
 
 
@@ -563,6 +829,12 @@ def cmd_done(args: argparse.Namespace) -> int:
         return 0
 
     if is_regia_role and not force:
+        unrelinked_children = _count_unrelinked_active_children(reg_pre, cid)
+        if unrelinked_children:
+            raise RuntimeError(
+                f"Cannot close/archive Orchestrator '{cid[:8]}' while active child chats remain linked to it "
+                f"({', '.join(unrelinked_children[:3])}). Re-link or complete them first, or pass --force."
+            )
         waiting_children = [
             n for n in nodes_pre.values()
             if n.get("root_chat_id") == root_pre
