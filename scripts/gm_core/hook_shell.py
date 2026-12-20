@@ -2735,12 +2735,22 @@ def _check_prod_paths_command(
                 pm = reg_lib.is_path_under_prod(cand_d, prod_paths, workspace_root=cmd_cwd)
                 if pm:
                     return {"decision": "deny", "reason": _prod_deny_reason("inline script", pm, dev_path, reg_lib)}
-        norm_prods = [reg_lib.normalize_path(p, base_dir=cmd_cwd) for p in prod_paths if str(p or "").strip()]
-        for np in norm_prods:
-            if np and (np in cmd or (os.path.basename(np) and f"/{os.path.basename(np)}" in cmd)):
+        cmd_slash = cmd.replace("\\", "/")
+        clean_prods = [str(p).strip() for p in prod_paths if str(p or "").strip()]
+        norm_prods = [reg_lib.normalize_path(p, base_dir=cmd_cwd) for p in clean_prods]
+        for raw_p, np in zip(clean_prods, norm_prods):
+            bname = os.path.basename(np.rstrip("/\\"))
+            raw_slash = raw_p.replace("\\", "/").rstrip("/")
+            np_slash = np.replace("\\", "/").rstrip("/")
+            if np and (
+                np in cmd
+                or (np_slash and np_slash in cmd_slash)
+                or (raw_slash and raw_slash in cmd_slash)
+                or (bname and f"/{bname}" in cmd_slash)
+            ):
                 return {"decision": "deny", "reason": _prod_deny_reason(np, np, dev_path, reg_lib)}
         for tok in cmd_tokens:
-            if "/" in tok or tok.startswith("~"):
+            if "/" in tok or "\\" in tok or tok.startswith("~"):
                 pm = reg_lib.is_path_under_prod(tok, prod_paths, workspace_root=cmd_cwd)
                 if pm:
                     return {"decision": "deny", "reason": _prod_deny_reason(tok, pm, dev_path, reg_lib)}
