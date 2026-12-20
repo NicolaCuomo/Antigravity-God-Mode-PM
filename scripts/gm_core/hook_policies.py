@@ -78,7 +78,8 @@ def _is_regia_allowed_coordination_or_manifest_path(
     if handover_path and hs._same_resolved_path(raw_path, handover_path, workspace_root=ws_path):
         return True
     in_ws = bool(ws_path) and hs._is_under_dir(raw_path, ws_path)
-    if not in_ws and hs._is_safe_temp_target(raw_path):
+    ext_low = os.path.splitext(str(raw_path or "").replace("\\", "/"))[1].lower()
+    if not in_ws and hs._is_safe_temp_target(raw_path) and ext_low not in _APP_SOURCE_EXTS:
         return True
     base_low = os.path.basename(str(raw_path).replace("\\", "/")).strip().lower()
     if base_low in ("spec.json", "0_mappa_god_mode.md", "god_mode_state.json", "handover.md", "contract.md", "dev_task_contract.md"):
@@ -1842,6 +1843,24 @@ def handle_pre_tool_use(payload: dict) -> dict:
                         "(cannot statically prove strictly read-only or owned_paths scope). Confirm to run."
                     ),
                 }
+
+    if is_regia and tname == "invoke_subagent":
+        sub_type = str(args.get("TypeName") or "").strip().lower()
+        readonly_subagents = {"research", "browser"}
+        is_readonly_sub = sub_type in readonly_subagents or sub_type.startswith("egm-")
+        if (
+            not is_readonly_sub
+            and not _is_active_release_regia_chat(reg, chat_id, root_id, node=node)
+            and _is_code_tree_or_source_target(tree_meta, reg, root_id, ws_path, "", reg_lib)
+        ):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"God Mode Orchestrator (*0) code-isolation guard: delegating code edits to subagent '{sub_type or 'worker'}' "
+                    "bypasses persistent *1 Department isolation, 5-box status bars, and owned_paths boundaries. "
+                    "Spawn dedicated *1 'frontend' and 'backend' God Mode rooms via 'god_mode.py plan' + 'spawn' or 'spawn-child' instead."
+                ),
+            }
 
     if is_regia or is_director:
         return {"decision": "allow"}

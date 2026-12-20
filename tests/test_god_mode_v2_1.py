@@ -1763,6 +1763,31 @@ class GodModeV21TestSuite(unittest.TestCase):
             })
             self.assertEqual(res_sh.get("decision"), "deny", f"Expected deny on *0 shell write '{bad_cmd}': {res_sh}")
 
+        # 2b. Non-Release *0 Orchestrator also denied on /tmp/*.py script-staging bypass and write-capable invoke_subagent("self")
+        res_tmp_py = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-code-0",
+            "cwd": str(ws),
+            "artifactDirectoryPath": str(art_dir),
+            "toolCall": {"name": "write_file", "args": {"Path": "/tmp/gm_bypass_writer.py", "Content": "print(1)"}},
+        })
+        self.assertEqual(res_tmp_py.get("decision"), "deny")
+
+        res_sub_self = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-code-0",
+            "cwd": str(ws),
+            "artifactDirectoryPath": str(art_dir),
+            "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Prompt": "Build platform"}},
+        })
+        self.assertEqual(res_sub_self.get("decision"), "deny")
+
+        res_sub_ro = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-code-0",
+            "cwd": str(ws),
+            "artifactDirectoryPath": str(art_dir),
+            "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Scout", "Prompt": "Read docs"}},
+        })
+        self.assertEqual(res_sub_ro.get("decision"), "allow")
+
         # 3. Non-Release *0 Orchestrator ALLOWED on artifact_dir, HANDOVER/CONTRACT/spec.json, shared manifests, and read-only python -c
         for ok_path in (
             art_dir / "plan.md",
