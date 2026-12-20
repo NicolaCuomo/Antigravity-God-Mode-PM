@@ -23,7 +23,112 @@ DEFAULT_LOCAL_CONFIG_PATH = os.path.expanduser("~/.gemini/config/god-mode-local.
 DEFAULT_RUNTIME_DIR = os.path.expanduser("~/.gemini/god-mode/runtime")
 STATUS_BAR_SCRIPT = SCRIPT_DIR / "update_status_bar.py"
 _ORCH_ROLES = ("regia", "orchestrator", "orch", "release_regia", "rilasci", "release")
+_RELEASE_ROLE_TOKENS = frozenset({"release_regia", "rilasci", "release"})
 _DIR_ROLES = ("director", "direttore")
+_NON_CODE_PROJECT_TYPES = frozenset({
+    "marketing_campaign",
+    "client_delivery",
+    "internal_ops",
+    "grafica",
+    "documentazione",
+    "ricerca",
+})
+_APP_SOURCE_EXTS = frozenset({
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".vue", ".svelte", ".go", ".rs", ".java", ".kt", ".swift",
+    ".rb", ".php", ".cs", ".c", ".cpp", ".h", ".hpp",
+    ".sql", ".css", ".scss", ".sass", ".less", ".html", ".sh",
+})
+
+
+def _is_active_release_regia_chat(reg: dict, chat_id: str, root_id: str = "", node: dict | None = None) -> bool:
+    if str((node or {}).get("role") or "").strip().lower() in _RELEASE_ROLE_TOKENS:
+        return True
+    if not isinstance(reg, dict) or not chat_id:
+        return False
+    rr_map = _resolve_live_release_regias_from_reg(reg)
+    for rec in rr_map.values():
+        if isinstance(rec, dict) and str(rec.get("active_regia_id") or "").strip() == chat_id:
+            return True
+    if root_id:
+        for rec in (reg.get("release_regias") or {}).values():
+            if not isinstance(rec, dict) or rec.get("status") == "CLOSED":
+                continue
+            if str(rec.get("root_chat_id") or "").strip() == root_id and str(rec.get("active_regia_id") or root_id).strip() == chat_id:
+                return True
+    return False
+
+
+def _is_regia_allowed_coordination_or_manifest_path(
+    raw_path: str,
+    ws_path: str,
+    artifact_dir: str,
+    own_brain: str,
+    handover_path: str,
+    reg_lib,
+) -> bool:
+    if not raw_path:
+        return True
+    if (
+        hs._is_under_dir(raw_path, artifact_dir)
+        or hs._is_under_dir(raw_path, own_brain)
+        or hs._is_under_dir(raw_path, reg_lib.RUNTIME_DIR)
+    ):
+        return True
+    if handover_path and hs._same_resolved_path(raw_path, handover_path, workspace_root=ws_path):
+        return True
+    in_ws = bool(ws_path) and hs._is_under_dir(raw_path, ws_path)
+    if not in_ws and hs._is_safe_temp_target(raw_path):
+        return True
+    base_low = os.path.basename(str(raw_path).replace("\\", "/")).strip().lower()
+    if base_low in ("spec.json", "0_mappa_god_mode.md", "god_mode_state.json", "handover.md", "contract.md", "dev_task_contract.md"):
+        return True
+    if (
+        (base_low.startswith("handover_") and base_low.endswith(".md"))
+        or (base_low.startswith("contract_") and base_low.endswith(".md"))
+        or (base_low.startswith("dev_task_contract_") and base_low.endswith(".md"))
+    ):
+        return True
+    prot, _ = reg_lib.is_protected_shared_path(raw_path, ws_path or None)
+    if prot:
+        return True
+    return False
+
+
+def _is_code_tree_or_source_target(
+    tree_meta: dict,
+    reg: dict,
+    root_id: str,
+    ws_path: str,
+    raw_path: str,
+    reg_lib,
+) -> bool:
+    ext = os.path.splitext(str(raw_path or "").replace("\\", "/"))[1].lower()
+    if ext in _APP_SOURCE_EXTS:
+        return True
+    ptype = str((tree_meta or {}).get("project_type") or "").strip().lower()
+    if ptype in ("software_product", "programmazione", "programming"):
+        return True
+    if root_id and isinstance(reg, dict):
+        for nd in (reg.get("nodes") or {}).values():
+            if isinstance(nd, dict) and nd.get("root_chat_id") == root_id:
+                if str(nd.get("domain") or "").strip().lower() in reg_lib.HEAVY_CODING_DOMAINS:
+                    return True
+    if ptype and ptype in _NON_CODE_PROJECT_TYPES:
+        return False
+    is_ws_code, _ = reg_lib.detect_code_workspace(ws_path or None)
+    return bool(is_ws_code)
+
+
+def _build_regia_code_write_deny_reason(raw_path: str, *, via_shell: bool = False) -> str:
+    label = os.path.basename(str(raw_path or "").replace("\\", "/")) or str(raw_path or "source file")
+    channel = " via shell" if via_shell else ""
+    return (
+        f"God Mode Orchestrator (*0) code-isolation guard: Primary Orchestrators coordinate architecture and contracts "
+        f"and cannot edit application source files directly{channel} ('{label}'). "
+        "Spawn dedicated *1 Child Departments (separate 'frontend' and 'backend' rooms with distinct --owned-paths "
+        "via 'god_mode.py plan' + 'spawn' or 'spawn-child') instead of coding Frontend + Backend inside *0."
+    )
 
 
 def _hook_path(attr: str, default_val: str) -> str:
@@ -1390,6 +1495,23 @@ def handle_pre_tool_use(payload: dict) -> dict:
                 }
 
         if is_regia:
+            if not _is_active_release_regia_chat(reg, chat_id, root_id, node=node):
+                secret_hit_reg = hs._scan_write_payload_for_secrets(args)
+                if secret_hit_reg:
+                    return {
+                        "decision": "deny",
+                        "reason": f"God Mode secret guard: blocked literal secret pattern ({secret_hit_reg}) in Orchestrator write/edit payload.",
+                    }
+                if (
+                    not _is_regia_allowed_coordination_or_manifest_path(
+                        raw_path, ws_path, artifact_dir, own_brain, handover_path, reg_lib
+                    )
+                    and _is_code_tree_or_source_target(tree_meta, reg, root_id, ws_path, raw_path, reg_lib)
+                ):
+                    return {
+                        "decision": "deny",
+                        "reason": _build_regia_code_write_deny_reason(raw_path),
+                    }
             return {"decision": "allow"}
 
         prot, prot_reason = reg_lib.is_protected_shared_path(raw_path, ws_path or None)
@@ -1616,6 +1738,30 @@ def handle_pre_tool_use(payload: dict) -> dict:
             )
             if gate_deny:
                 return gate_deny
+            if (
+                not _is_active_release_regia_chat(reg, chat_id, root_id, node=node)
+                and not hs._is_safe_internal_script_cmd(cmd, cwd=cmd_cwd)
+                and _is_code_tree_or_source_target(tree_meta, reg, root_id, ws_path, "", reg_lib)
+            ):
+                eff_reg_cwd = cmd_cwd or ws_path or os.getcwd()
+                for target_p in hs._extract_extended_prod_targets(cmd, eff_reg_cwd, ws_path=ws_path):
+                    if _is_regia_allowed_coordination_or_manifest_path(
+                        target_p, ws_path or eff_reg_cwd, artifact_dir, own_brain, handover_path, reg_lib
+                    ):
+                        continue
+                    in_repo_scope = hs._is_under_dir(target_p, eff_reg_cwd) or (
+                        bool(ws_path) and hs._is_under_dir(target_p, ws_path)
+                    )
+                    if in_repo_scope or _is_code_tree_or_source_target(tree_meta, reg, root_id, ws_path, target_p, reg_lib):
+                        return {
+                            "decision": "deny",
+                            "reason": _build_regia_code_write_deny_reason(target_p, via_shell=True),
+                        }
+                if hs._has_unverified_inline_exec(cmd, cwd=eff_reg_cwd, ws_path=ws_path, reg_lib=reg_lib):
+                    return {
+                        "decision": "deny",
+                        "reason": _build_regia_code_write_deny_reason("inline script / sed -i", via_shell=True),
+                    }
             return {"decision": "allow"}
 
         cwd = raw_cwd if (raw_cwd and (not ws_path or hs._is_under_dir(raw_cwd, ws_path))) else (ws_path or raw_cwd)

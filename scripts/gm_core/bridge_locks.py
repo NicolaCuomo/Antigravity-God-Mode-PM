@@ -56,6 +56,7 @@ def write_bridge_message(
     deploy_env: str | None = None,
     ports_manifest: str | dict | list | None = None,
     deploy_order: str | dict | list | None = None,
+    release_gatekeeper: dict | None = None,
 ) -> dict:
     """Writes a cross-project disk bridge message with hop_count circuit breaker and sandbox-safe temp spool fallback."""
     if int(hop_count) > cfg.MAX_ROUTING_HOPS:
@@ -107,6 +108,8 @@ def write_bridge_message(
     norm_do = _normalize_ports_manifest(deploy_order)
     if norm_do is not None:
         payload["deploy_order"] = norm_do
+    if isinstance(release_gatekeeper, dict) and release_gatekeeper:
+        payload["release_gatekeeper"] = dict(release_gatekeeper)
     json_path = os.path.join(inbox_dir, f"{msg_id}.json")
     try:
         storage.write_json_atomic(json_path, payload)
@@ -206,6 +209,9 @@ def _render_bridge_markdown(payload: dict) -> str:
         pm = payload["ports_manifest"]
         pm_txt = json.dumps(pm, ensure_ascii=False) if isinstance(pm, (dict, list)) else str(pm)
         lines.append(f"- Ports manifest: `{pm_txt}`")
+    if isinstance(payload.get("release_gatekeeper"), dict):
+        rg = payload["release_gatekeeper"]
+        lines.append(f"- Release Gatekeeper (`{rg.get('mode', 'verified')}`): `{json.dumps(rg, ensure_ascii=False)}`")
     lines.extend(["", str(payload.get("summary") or "")])
     if payload.get("artifact_paths"):
         lines.append("")

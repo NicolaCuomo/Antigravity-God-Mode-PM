@@ -1,4 +1,4 @@
-# God Mode CLI, Domains & Recovery Reference (v2.1.6)
+# God Mode CLI, Domains & Recovery Reference (v2.1.7)
 
 Read this reference on demand when running advanced orchestration, Company Director governance, Convoys, diagnostics, overrides, or recovery operations.
 
@@ -74,7 +74,7 @@ python3 scripts/god_mode.py refinery-check --workspace "<repo_or_worktree_path>"
 python3 scripts/god_mode.py reality-census --repo "<repo_path>" --files "<file1>" "<file2>" --idea "<change>" --ollama-premortem --json
 python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" --cloud-target "<proj_id>" --json
 python3 scripts/god_mode.py release-regia-status --json
-python3 scripts/god_mode.py bridge-send --from "<from_id>" --to "<regia_id>" --kind HANDOFF --summary "<delta>" --expect-reply --deploy-env staging --deploy-order "db->api->hosting" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
+python3 scripts/god_mode.py bridge-send --from "<from_id>" --to "<regia_id>" --kind DEPLOY_REQUEST --summary "<delta>" --fe-signoff "<fe_child_verdict>" --be-signoff "<be_child_verdict>" --e2e-prod-matrix "APP_ENV=production (zero localhost bypass); buttons+links/redirects+CRUD(upload/reload/delete)+all target domains PASS" --expect-reply --deploy-env prod --deploy-order "db->api->hosting" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
 
 # Environment isolation, promotion, snapshots, rollback & emergency controls
 python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/god_mode_<name>" --mode 3-tier --create-worktrees --apply

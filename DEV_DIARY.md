@@ -4,6 +4,16 @@ A concise, zero-leak record of real-world field lessons that drove architectural
 
 ---
 
+## v2.1.7 (2026-12-20) — Preventing Monolithic `*0` Orchestrators & Enforcing Hard `DEPLOY_REQUEST` Sign-Offs
+
+### 1. Why `*0` Orchestrators Had to Be Blocked from Writing Application Source Code
+Field telemetry showed that leaving `write_file`/`edit_file` open to `*0` Orchestrators tempted agents to misread "prefer 1 focused mature chat" and write both Frontend and Backend code inside a single `*0` window—saturating context memory and skipping cross-department contract verification. Treating non-Release `*0` rooms like architectural conductors (allowing contracts, `spec.json`, `HANDOVER.md`, and shared manifests while denying direct edits or shell writes on application source files, and keeping designated `Release Regia` towers free to resolve merges/changelogs) forces clean `*1` `frontend` + `*1` `backend` separation every time.
+
+### 2. Hard Release Gatekeeper (`FE + BE` Dual Sign-Off & Production-Mode E2E Matrix)
+To prevent premature cloud releases, `bridge-send --kind DEPLOY_REQUEST` (and `promote --require-release-gate`) now deterministically requires distinct `--fe-signoff` and `--be-signoff` verdicts (or an explicit `--single-owner-ack`) paired with a non-placeholder `--e2e-prod-matrix` certifying `APP_ENV=production` checks (zero `localhost` bypass, every interactive button, link/redirect, full CRUD upload+reload+delete cycle, and all target domains).
+
+---
+
 ## v2.1.6 (2026-12-20) — True Out-of-the-Box Cross-Platform Install, Archive Unplugging & Release Control Tower
 
 ### 1. Eliminating Hidden First-Install Friction Across macOS, Linux, and Windows

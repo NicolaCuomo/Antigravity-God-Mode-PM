@@ -2321,6 +2321,7 @@ def cmd_release_regia_status(args: argparse.Namespace) -> int:
                 "deploy_env": m.get("deploy_env"),
                 "deploy_order": m.get("deploy_order"),
                 "ports_manifest": m.get("ports_manifest"),
+                "release_gatekeeper": m.get("release_gatekeeper"),
                 "created_at": m.get("created_at"),
             }
             for m in unread_raw

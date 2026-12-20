@@ -213,6 +213,19 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
     from_node = (reg.get("nodes") or {}).get(from_id) or {}
     to_id, to_node, redirected_from = _resolve_active_recipient(reg, raw_to_id)
     _enforce_zero_leak_bridge_target(reg, from_id, from_node, to_id, to_node)
+    kind_clean = str(args.kind or "REPORT").strip().upper()
+    rg_meta: dict | None = None
+    if kind_clean == "DEPLOY_REQUEST" or any(
+        getattr(args, attr, None)
+        for attr in ("fe_signoff", "be_signoff", "single_owner_ack", "e2e_prod_matrix")
+    ):
+        from gm_core import deploy as _deploy_mod
+        rg_meta = _deploy_mod.validate_hard_release_gatekeeper(
+            fe_signoff=getattr(args, "fe_signoff", None),
+            be_signoff=getattr(args, "be_signoff", None),
+            single_owner_ack=getattr(args, "single_owner_ack", None),
+            e2e_prod_matrix=getattr(args, "e2e_prod_matrix", None),
+        )
     env_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     env_pid = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if args.from_chat and from_node.get("project_id") and (not env_cid or from_id != env_cid):
@@ -233,6 +246,7 @@ def cmd_bridge_send(args: argparse.Namespace) -> int:
         deploy_env=getattr(args, "deploy_env", None),
         ports_manifest=getattr(args, "ports_manifest", None),
         deploy_order=getattr(args, "deploy_order", None),
+        release_gatekeeper=rg_meta,
     )
     same_project = bool(from_pid and to_pid and from_pid == to_pid)
     to_title = str(to_node.get("title") or to_id[:8]).strip()

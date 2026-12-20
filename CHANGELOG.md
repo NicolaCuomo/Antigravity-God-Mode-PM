@@ -4,6 +4,17 @@ All notable changes to this plugin are documented in this file following [Keep a
 
 ---
 
+## [2.1.7] - 2026-12-20
+
+### Added
+- **Orchestrator (`*0`) Direct Code-Write Guard (`gm_core/hook_policies.py`, `skills/god-mode/SKILL.md`)**:
+  - `PreToolUse` now blocks (`"deny"`) direct `write_file`, `edit_file`, and shell/inline-script source mutations by non-Release `*0` Orchestrators on application source files in code projects, permitting only coordination artifacts (`artifact_dir`, `own_brain`, `HANDOVER*.md`, `CONTRACT*.md`, `spec.json`, `0_MAPPA_GOD_MODE.md`) and shared root manifests while exempting designated `Release Regia` control towers for merge/changelog/release duties.
+  - Clarified the **Mature Chat (Per-Domain)** rule in `SKILL.md` (`1` mature `*1` `frontend` + `1` mature `*1` `backend` room rather than coding monolithically inside `*0`).
+- **Hard Release Gatekeeper on `DEPLOY_REQUEST` (`gm_core/deploy.py`, `orchestrator_tools.py`, `bridge_locks.py`, `cli.py`, `entity_director.py`)**:
+  - Every `bridge-send --kind DEPLOY_REQUEST` (and `promote --require-release-gate`) now enforces (a) separate `--fe-signoff` + `--be-signoff` confirmations from distinct `*1` Frontend and Backend departments (or explicit `--single-owner-ack`), and (b) a verified `--e2e-prod-matrix` (`APP_ENV=production`, zero `localhost` route-guard bypass, interactive buttons, links/redirects, full CRUD upload+reload+delete cycle, and all target domains), surfacing `release_gatekeeper` metadata in `release-regia-status`.
+
+---
+
 ## [2.1.6] - 2026-12-20
 
 ### Added

@@ -1678,11 +1678,257 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertIn("../../scripts", gm_skill)
         self.assertIn("<GM_SCRIPTS>", cto_skill)
 
-        # 4. Synced v2.1.6 plugin manifests
+        # 4. Synced v2.1.7 plugin manifests
         root_manifest = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
         panel_manifest = json.loads((REPO_ROOT / "ui_plugin" / "god-mode-panel" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(root_manifest["version"], "2.1.6")
-        self.assertEqual(panel_manifest["version"], "2.1.6")
+        self.assertEqual(root_manifest["version"], "2.1.7")
+        self.assertEqual(panel_manifest["version"], "2.1.7")
+
+    def test_23_regia_direct_code_write_blocked_and_release_regia_exempt(self) -> None:
+        ws = self.base / "ws_regia_guard"
+        (ws / "frontend" / "src").mkdir(parents=True, exist_ok=True)
+        (ws / "backend" / "api").mkdir(parents=True, exist_ok=True)
+        (ws / "package.json").write_text('{"name":"demo"}\n', encoding="utf-8")
+        art_dir = self.base / "art_regia_guard"
+        art_dir.mkdir(parents=True, exist_ok=True)
+
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-code-0"] = {
+            "root_chat_id": "orch-code-0",
+            "active_regia_id": "orch-code-0",
+            "project_title": "Code Monolith Test",
+            "project_type": "software_product",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["nodes"]["orch-code-0"] = {
+            "chat_id": "orch-code-0",
+            "root_chat_id": "orch-code-0",
+            "role": "regia",
+            "status": "ACTIVE",
+            "depth": 0,
+            "workspace_path": str(ws),
+        }
+        reg["trees"]["orch-rel-0"] = {
+            "root_chat_id": "orch-rel-0",
+            "active_regia_id": "orch-rel-0",
+            "project_title": "Release Control Tower",
+            "project_type": "software_product",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["nodes"]["orch-rel-0"] = {
+            "chat_id": "orch-rel-0",
+            "root_chat_id": "orch-rel-0",
+            "role": "regia",
+            "status": "ACTIVE",
+            "depth": 0,
+            "workspace_path": str(ws),
+        }
+        reg["release_regias"][str(ws)] = {
+            "platform_key": str(ws),
+            "repo_key": str(ws),
+            "workspace_path": str(ws),
+            "root_chat_id": "orch-rel-0",
+            "active_regia_id": "orch-rel-0",
+            "regia_title": "RELEASE | Control Tower",
+            "cloud_targets": [],
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        # 1. Non-Release *0 Orchestrator denied on write_file / edit_file to FE & BE app source
+        for tname, rel_f in (("write_file", "frontend/src/App.tsx"), ("edit_file", "backend/api/routes.py")):
+            res_blk = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-code-0",
+                "cwd": str(ws),
+                "artifactDirectoryPath": str(art_dir),
+                "toolCall": {"name": tname, "args": {"Path": str(ws / rel_f), "Content": "export const x = 1;"}},
+            })
+            self.assertEqual(res_blk.get("decision"), "deny", f"Expected deny on *0 {tname} {rel_f}: {res_blk}")
+            self.assertIn("frontend", res_blk.get("reason", "").lower())
+            self.assertIn("backend", res_blk.get("reason", "").lower())
+
+        # 2. Non-Release *0 Orchestrator denied on shell source writes (redirect, python -c write, sed -i)
+        for bad_cmd in (
+            "cat << 'EOF' > frontend/src/Widget.tsx\nexport default 1;\nEOF",
+            "python3 -c \"open('backend/api/routes.py', 'w').write('x=1')\"",
+            "sed -i 's/a/b/g' frontend/src/App.tsx",
+        ):
+            res_sh = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-code-0",
+                "cwd": str(ws),
+                "artifactDirectoryPath": str(art_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}},
+            })
+            self.assertEqual(res_sh.get("decision"), "deny", f"Expected deny on *0 shell write '{bad_cmd}': {res_sh}")
+
+        # 3. Non-Release *0 Orchestrator ALLOWED on artifact_dir, HANDOVER/CONTRACT/spec.json, shared manifests, and read-only python -c
+        for ok_path in (
+            art_dir / "plan.md",
+            ws / "HANDOVER.md",
+            ws / "CONTRACT_api.md",
+            ws / "spec.json",
+            ws / "package.json",
+        ):
+            res_ok = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-code-0",
+                "cwd": str(ws),
+                "artifactDirectoryPath": str(art_dir),
+                "toolCall": {"name": "write_file", "args": {"Path": str(ok_path), "Content": "{}"}},
+            })
+            self.assertEqual(res_ok.get("decision"), "allow", f"Expected allow on *0 coordination/manifest {ok_path}: {res_ok}")
+
+        res_read_reg = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-code-0",
+            "cwd": str(ws),
+            "artifactDirectoryPath": str(art_dir),
+            "toolCall": {"name": "read_file", "args": {"Path": str(ws / "frontend" / "src" / "App.tsx")}},
+        })
+        self.assertEqual(res_read_reg.get("decision"), "allow")
+
+        res_ro_py = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "orch-code-0",
+            "cwd": str(ws),
+            "artifactDirectoryPath": str(art_dir),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'python3 -c "print(1+1)"'}},
+        })
+        self.assertEqual(res_ro_py.get("decision"), "allow")
+
+        # 4. Designated Release Regia ALLOWED for merge conflict resolution / CHANGELOG.md / release prep
+        for rel_ok in (ws / "CHANGELOG.md", ws / "frontend" / "src" / "App.tsx"):
+            res_rr = god_mode_hook.handle_pre_tool_use({
+                "conversationId": "orch-rel-0",
+                "cwd": str(ws),
+                "artifactDirectoryPath": str(art_dir),
+                "toolCall": {"name": "edit_file", "args": {"Path": str(rel_ok)}},
+            })
+            self.assertEqual(res_rr.get("decision"), "allow", f"Release Regia should be allowed on {rel_ok}: {res_rr}")
+
+    def test_24_hard_release_gatekeeper_deploy_request_and_skill_mature_chat_rule(self) -> None:
+        ws = self.base / "ws_deploy_gate"
+        ws.mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-feat"] = {
+            "root_chat_id": "orch-feat",
+            "active_regia_id": "orch-feat",
+            "project_title": "Feature Tree",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["trees"]["orch-rel"] = {
+            "root_chat_id": "orch-rel",
+            "active_regia_id": "orch-rel",
+            "project_title": "Release Regia",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["nodes"]["orch-feat"] = {
+            "chat_id": "orch-feat",
+            "root_chat_id": "orch-feat",
+            "role": "regia",
+            "project_id": "proj-dg",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["nodes"]["orch-rel"] = {
+            "chat_id": "orch-rel",
+            "root_chat_id": "orch-rel",
+            "role": "regia",
+            "project_id": "proj-dg",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["release_regias"][str(ws)] = {
+            "platform_key": str(ws),
+            "repo_key": str(ws),
+            "workspace_path": str(ws),
+            "root_chat_id": "orch-rel",
+            "active_regia_id": "orch-rel",
+            "regia_title": "RELEASE | Main Deploy",
+            "cloud_targets": ["demo-cloud"],
+            "status": "ACTIVE",
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        # 1. Missing FE/BE sign-offs and E2E matrix on DEPLOY_REQUEST -> blocked (rc != 0)
+        rc_miss_all, out_miss_all = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Ship checkout v2", "--json",
+        ])
+        self.assertNotEqual(rc_miss_all, 0)
+        self.assertIn("fe-signoff", str(out_miss_all.get("error") or "").lower())
+
+        # 2. Only FE sign-off without BE sign-off (and no --single-owner-ack) -> blocked
+        rc_miss_be, out_miss_be = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Ship checkout v2",
+            "--fe-signoff", "child-fe-1: UI build green",
+            "--e2e-prod-matrix", "APP_ENV=production; buttons+links+CRUD(upload/reload/delete)+app.example.com+web.example.com PASS",
+            "--json",
+        ])
+        self.assertNotEqual(rc_miss_be, 0)
+        self.assertIn("be-signoff", str(out_miss_be.get("error") or "").lower())
+
+        # 3. Self-duplicated identical FE and BE signoff ID -> blocked
+        rc_dup, _ = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Ship checkout v2",
+            "--fe-signoff", "child-same-1",
+            "--be-signoff", "child-same-1",
+            "--e2e-prod-matrix", "APP_ENV=production; buttons+links+CRUD+all domains PASS",
+            "--json",
+        ])
+        self.assertNotEqual(rc_dup, 0)
+
+        # 4. Missing or placeholder --e2e-prod-matrix -> blocked
+        rc_bad_e2e, out_bad_e2e = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Ship checkout v2",
+            "--fe-signoff", "child-fe-1: UI build green",
+            "--be-signoff", "child-be-1: API tests green",
+            "--e2e-prod-matrix", "pending",
+            "--json",
+        ])
+        self.assertNotEqual(rc_bad_e2e, 0)
+        self.assertIn("e2e-prod-matrix", str(out_bad_e2e.get("error") or "").lower())
+
+        # 5. Valid Dual FE + BE sign-off + production E2E matrix -> PASS & visible in release-regia-status
+        rc_ok, out_ok = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Ship checkout v2",
+            "--fe-signoff", "child-fe-1: UI & routes verified",
+            "--be-signoff", "child-be-1: FastAPI & schema verified",
+            "--e2e-prod-matrix", "APP_ENV=production (zero localhost bypass); buttons+links/redirects+CRUD(upload/reload/delete)+all target domains PASS",
+            "--deploy-env", "prod",
+            "--json",
+        ])
+        self.assertEqual(rc_ok, 0, out_ok)
+        rg_meta = out_ok.get("release_gatekeeper") or {}
+        self.assertEqual(rg_meta.get("mode"), "dual_fe_be")
+        self.assertIn("APP_ENV=production", rg_meta.get("e2e_prod_matrix", ""))
+
+        # 6. Valid explicit --single-owner-ack + production E2E matrix -> PASS
+        rc_single, out_single = self._run_gm_json([
+            "bridge-send", "--from", "orch-feat", "--to", "orch-rel",
+            "--kind", "DEPLOY_REQUEST", "--summary", "Backend-only rate-limit patch",
+            "--single-owner-ack", "Backend-only change; single owner verified zero frontend bundle delta",
+            "--e2e-prod-matrix", "APP_ENV=production; auth guard+API endpoints+CRUD(upload/reload/delete)+all domains PASS",
+            "--json",
+        ])
+        self.assertEqual(rc_single, 0, out_single)
+        self.assertEqual((out_single.get("release_gatekeeper") or {}).get("mode"), "single_owner_ack")
+
+        rc_st, st_out = self._run_gm_json(["release-regia-status", "--json"])
+        self.assertEqual(rc_st, 0)
+        inbox_items = st_out["release_regias"][0]["unread_inbox"]
+        self.assertTrue(any((it.get("release_gatekeeper") or {}).get("mode") == "dual_fe_be" for it in inbox_items))
+
+        # 7. SKILL.md clarifies per-domain Mature Chat rule & DEPLOY_REQUEST Hard Release Gatekeeper within <=80 lines
+        skill_md = (REPO_ROOT / "skills" / "god-mode" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill_md.splitlines()), 80)
+        self.assertIn("per domain", skill_md.lower())
+        self.assertIn("DEPLOY_REQUEST", skill_md)
 
 
 if __name__ == "__main__":

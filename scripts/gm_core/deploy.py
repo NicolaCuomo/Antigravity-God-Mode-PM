@@ -340,6 +340,76 @@ def _run_promote_gate(name: str, cmd_str: str | None, cwd: str) -> dict | None:
     }
 
 
+_PLACEHOLDER_GATE_VALUES = frozenset({
+    "todo", "tbd", "pending", "skip", "skipped", "none", "null", "n/a", "na", "false", "0", "-", "mock",
+})
+
+
+def validate_hard_release_gatekeeper(
+    *,
+    fe_signoff: str | None = None,
+    be_signoff: str | None = None,
+    single_owner_ack: str | None = None,
+    e2e_prod_matrix: str | None = None,
+) -> dict:
+    """Enforces Hard Release Gatekeeper requirements on DEPLOY_REQUEST and gated promotions:
+    (a) Dual separate Frontend + Backend *1 sign-offs (--fe-signoff + --be-signoff) OR explicit --single-owner-ack;
+    (b) Real production-mode E2E verification matrix (--e2e-prod-matrix: APP_ENV=production, zero localhost bypass,
+        interactive buttons, links/redirects, full CRUD upload+reload+delete, and all target domains).
+    """
+    fe = str(fe_signoff or "").strip()
+    be = str(be_signoff or "").strip()
+    single = str(single_owner_ack or "").strip()
+    e2e = str(e2e_prod_matrix or "").strip()
+
+    has_fe = bool(fe) and fe.lower() not in _PLACEHOLDER_GATE_VALUES
+    has_be = bool(be) and be.lower() not in _PLACEHOLDER_GATE_VALUES
+    has_single = bool(single) and single.lower() not in _PLACEHOLDER_GATE_VALUES and len(single) >= 8
+
+    if has_fe and has_be:
+        fe_id_key = fe.split(":", 1)[0].strip().lower()
+        be_id_key = be.split(":", 1)[0].strip().lower()
+        if fe.lower() == be.lower() or (fe_id_key and fe_id_key == be_id_key):
+            raise ValueError(
+                "Hard Release Gatekeeper (DEPLOY_REQUEST): --fe-signoff and --be-signoff cannot point to the same "
+                "chat/confirmation. Pass distinct Frontend (*1) and Backend (*1) sign-offs, or declare explicit "
+                "single-stack ownership via --single-owner-ack."
+            )
+        signoff_mode = "dual_fe_be"
+    elif has_single:
+        signoff_mode = "single_owner_ack"
+    else:
+        missing_parts: list[str] = []
+        if not has_fe:
+            missing_parts.append("--fe-signoff '<frontend_child_id_and_verdict>'")
+        if not has_be:
+            missing_parts.append("--be-signoff '<backend_child_id_and_verdict>'")
+        raise ValueError(
+            "Hard Release Gatekeeper (DEPLOY_REQUEST) blocked: missing dual Frontend + Backend confirmation "
+            f"({', '.join(missing_parts)}), or explicit single-owner responsibility declaration (--single-owner-ack '<reason>')."
+        )
+
+    if not e2e or e2e.lower() in _PLACEHOLDER_GATE_VALUES or len(e2e) < 12:
+        raise ValueError(
+            "Hard Release Gatekeeper (DEPLOY_REQUEST) blocked: missing valid --e2e-prod-matrix. "
+            "Provide verified production-mode E2E matrix proof (APP_ENV=production with zero localhost route-guard bypass, "
+            "all interactive buttons, links/redirects, full CRUD upload+reload+delete cycle, and all target domains)."
+        )
+
+    out: dict = {
+        "verified": True,
+        "mode": signoff_mode,
+        "e2e_prod_matrix": e2e,
+    }
+    if has_fe:
+        out["fe_signoff"] = fe
+    if has_be:
+        out["be_signoff"] = be
+    if has_single:
+        out["single_owner_ack"] = single
+    return out
+
+
 
 def cmd_promote(args: argparse.Namespace) -> int:
     src_root = storage.normalize_path(args.source)
@@ -353,6 +423,24 @@ def cmd_promote(args: argparse.Namespace) -> int:
     ver_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", str(args.version or "").strip()).strip("_")
     if not ver_clean:
         raise ValueError("Specify a valid non-empty --version.")
+
+    rg_requested = bool(
+        getattr(args, "require_release_gate", False)
+        or getattr(args, "fe_signoff", None)
+        or getattr(args, "be_signoff", None)
+        or getattr(args, "single_owner_ack", None)
+        or getattr(args, "e2e_prod_matrix", None)
+    )
+    rg_meta = (
+        validate_hard_release_gatekeeper(
+            fe_signoff=getattr(args, "fe_signoff", None),
+            be_signoff=getattr(args, "be_signoff", None),
+            single_owner_ack=getattr(args, "single_owner_ack", None),
+            e2e_prod_matrix=getattr(args, "e2e_prod_matrix", None),
+        )
+        if rg_requested
+        else None
+    )
 
     promotable = snapshots.collect_promotable_files(src_root, files_manifest=args.files_manifest)
     plan_files: list[dict] = []
@@ -452,6 +540,8 @@ def cmd_promote(args: argparse.Namespace) -> int:
         "snapshot_id": safety_snap["snapshot_id"] if safety_snap else None,
         "rollback_command": rollback_cmd,
     }
+    if rg_meta is not None:
+        log_entry["release_gatekeeper"] = rg_meta
     log_paths = snapshots.append_promotion_log(log_entry, tgt_root)
 
     if getattr(args, "state_dir", None):

@@ -1277,15 +1277,28 @@ class GodModeE2ETests(unittest.TestCase):
         }
         reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
 
-        # Direct edits in dev_dir are allowed for both Orchestrator and child
-        for actor in (orch_id, child_id):
-            self.assertEqual(
-                god_mode_hook.handle_pre_tool_use({
-                    "conversationId": actor,
-                    "toolCall": {"name": "write_file", "args": {"Path": str(dev_dir / "scripts" / "new.py")}},
-                })["decision"],
-                "allow",
-            )
+        # v2.1.7: Child (*1) edits source in dev_dir ("allow"); non-Release Orchestrator (*0) edits contracts ("allow") but is denied on direct app source
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": child_id,
+                "toolCall": {"name": "write_file", "args": {"Path": str(dev_dir / "scripts" / "new.py")}},
+            })["decision"],
+            "allow",
+        )
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": orch_id,
+                "toolCall": {"name": "write_file", "args": {"Path": str(dev_dir / "CONTRACT_api.md")}},
+            })["decision"],
+            "allow",
+        )
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": orch_id,
+                "toolCall": {"name": "write_file", "args": {"Path": str(dev_dir / "scripts" / "new.py")}},
+            })["decision"],
+            "deny",
+        )
 
         # write_file and edit_file to ANY prod_path are DENIED even for the Orchestrator itself!
         for actor in (orch_id, child_id):
@@ -1317,11 +1330,11 @@ class GodModeE2ETests(unittest.TestCase):
                 })
                 self.assertEqual(res["decision"], "deny", f"Expected deny for {actor}: {bad_cmd}")
 
-        # Read-only commands in/on prod_paths remain allowed (and reading FROM prod into dev via cp is allowed for Orchestrator)
+        # Read-only commands in/on prod_paths remain allowed (and reading FROM prod into dev contract via cp is allowed for *0, while app_copy.py belongs to *1 child)
         for ro_cmd in (
             f"git -C {prod_dir} status",
             f"cat {prod_dir / 'app.py'}",
-            f"cp {prod_dir / 'app.py'} {dev_dir / 'app_copy.py'}",
+            f"cp {prod_dir / 'app.py'} {dev_dir / 'CONTRACT_prod_ref.md'}",
         ):
             res = god_mode_hook.handle_pre_tool_use({
                 "conversationId": orch_id,
@@ -1329,6 +1342,14 @@ class GodModeE2ETests(unittest.TestCase):
                 "toolCall": {"name": "run_command", "args": {"CommandLine": ro_cmd}},
             })
             self.assertEqual(res["decision"], "allow", f"Expected allow for read-only cmd: {ro_cmd}")
+        self.assertEqual(
+            god_mode_hook.handle_pre_tool_use({
+                "conversationId": child_id,
+                "cwd": str(dev_dir),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": f"cp {prod_dir / 'app.py'} {dev_dir / 'app_copy.py'}"}},
+            })["decision"],
+            "allow",
+        )
 
         # Sanctioned `god_mode.py promote --apply` denied from child, gated on coding child completion + verify-integration for Orchestrator
         promote_cmd = (
