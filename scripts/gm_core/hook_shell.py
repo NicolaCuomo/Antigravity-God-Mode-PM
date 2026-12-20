@@ -438,7 +438,7 @@ def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
     if SHELL_CHAINING_RX.search(unquoted):
         return False
     try:
-        tokens = shlex.split(cmd)
+        tokens = _split_cmd_tokens(cmd)
     except ValueError:
         return False
     if len(tokens) < 2:
@@ -2066,7 +2066,7 @@ def _is_sanctioned_promote_or_rollback(
     if SHELL_CHAINING_RX.search(unquoted):
         return False, None
     try:
-        tokens = shlex.split(cmd)
+        tokens = _split_cmd_tokens(cmd)
     except ValueError:
         return False, None
     if len(tokens) < 3:
@@ -2194,6 +2194,7 @@ def _read_shell_word(
     buf: list[str] = []
     has_word = False
     pure_digits = True
+    in_win_path = False
 
     while i < n:
         ch = s[i]
@@ -2216,6 +2217,29 @@ def _read_shell_word(
         if ch == "\\":
             pure_digits = False
             has_word = True
+            is_drive_start = (
+                len(buf) >= 2
+                and buf[-2].isalpha()
+                and buf[-1] == ":"
+                and (len(buf) == 2 or buf[-3] in ("=", ":"))
+            )
+            is_dot_rel = buf in (["."], [".", "."])
+            next_ch = s[i + 1] if (i + 1 < n) else ""
+            is_win_sep = (
+                in_win_path
+                or is_drive_start
+                or (is_dot_rel and (os.name == "nt" or next_ch.isalnum() or next_ch in ("_", ".")))
+                or (
+                    os.name == "nt"
+                    and bool(next_ch)
+                    and next_ch not in (" ", "\t", "\r", "\n", '"', "'", ";", "&", "|", "<", ">", "(", ")", "$", "`")
+                )
+            )
+            if is_win_sep and next_ch not in (" ", "\t", "\r", "\n"):
+                in_win_path = True
+                buf.append("\\")
+                i += 1
+                continue
             if i + 1 < n:
                 buf.append(s[i + 1])
                 i += 2
@@ -2498,6 +2522,23 @@ def _split_shell_segments(cmd: str) -> list[list[str]]:
     return [toks for toks, _scope, _subs, _rin, _rout in _parse_shell_segments_scoped(cmd) if toks]
 
 
+def _split_cmd_tokens(cmd: str) -> list[str]:
+    """Cross-platform single-command token splitter preserving Windows drive/relative backslashes."""
+    segs = _parse_shell_segments_scoped(cmd)
+    if len(segs) == 1 and not segs[0][2] and not segs[0][3] and not segs[0][4]:
+        return list(segs[0][0])
+    if os.name == "nt":
+        raw = shlex.split(cmd, posix=False)
+        out: list[str] = []
+        for tok in raw:
+            if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+                out.append(tok[1:-1])
+            else:
+                out.append(tok)
+        return out
+    return shlex.split(cmd)
+
+
 
 def _resolve_target_token(raw_t: str, eff_cwd: str) -> str | None:
     clean = raw_t.strip().strip("'\"")
@@ -2626,7 +2667,7 @@ def _check_prod_paths_command(
 
     if _is_safe_internal_script_cmd(cmd, cwd=cmd_cwd):
         try:
-            tokens = shlex.split(cmd)
+            tokens = _split_cmd_tokens(cmd)
         except ValueError:
             tokens = []
         for idx, tok in enumerate(tokens):

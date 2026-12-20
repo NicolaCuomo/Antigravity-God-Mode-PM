@@ -24,14 +24,19 @@ def sha256_file(path: str) -> str:
 
 
 def copy_file_atomic(src: str, dst: str) -> None:
-    """Copies a file atomically into dst via temporary file + fsync + os.replace."""
+    """Copies a file atomically into dst via temporary file + fsync + os.replace (Windows & POSIX safe)."""
     dst_abs = os.path.abspath(dst)
     os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
     tmp = f"{dst_abs}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
     try:
-        shutil.copy2(src, tmp)
-        with open(tmp, "rb") as fp:
-            os.fsync(fp.fileno())
+        with open(src, "rb") as fsrc, open(tmp, "wb") as fdst:
+            shutil.copyfileobj(fsrc, fdst, length=65536)
+            fdst.flush()
+            os.fsync(fdst.fileno())
+        try:
+            shutil.copystat(src, tmp)
+        except OSError:
+            pass
         os.replace(tmp, dst_abs)
     finally:
         if os.path.exists(tmp):

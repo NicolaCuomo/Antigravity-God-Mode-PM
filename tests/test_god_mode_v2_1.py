@@ -1955,6 +1955,33 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertIn("per domain", skill_md.lower())
         self.assertIn("DEPLOY_REQUEST", skill_md)
 
+    def test_25_windows_backslash_shell_lexer_and_atomic_copy(self) -> None:
+        from gm_core import hook_shell as hs
+        from gm_core import snapshots as snaps
+
+        win_cmd = r"cd C:\Temp\RUNNER~1\AppData\Local\Temp\repo_b && python3 D:\a\Antigravity-God-Mode-PM\scripts\god_mode.py promote --target=C:\Temp\RUNNER~1\prod"
+        segs = hs._split_shell_segments(win_cmd)
+        self.assertEqual(segs[0], ["cd", r"C:\Temp\RUNNER~1\AppData\Local\Temp\repo_b"])
+        self.assertEqual(
+            segs[1],
+            [
+                "python3",
+                r"D:\a\Antigravity-God-Mode-PM\scripts\god_mode.py",
+                "promote",
+                r"--target=C:\Temp\RUNNER~1\prod",
+            ],
+        )
+        single_toks = hs._split_cmd_tokens(r"python3 D:\a\scripts\god_mode.py spawn --state-dir C:\Temp\st")
+        self.assertEqual(single_toks[1], r"D:\a\scripts\god_mode.py")
+        self.assertEqual(single_toks[4], r"C:\Temp\st")
+        self.assertTrue(hs._is_director_forbidden_spawn_cmd(r"python3 D:\a\scripts\god_mode.py spawn --state-dir C:\Temp\st"))
+
+        src_f = self.base / "atomic_src.txt"
+        dst_f = self.base / "atomic_dst.txt"
+        src_f.write_text("atomic-ok", encoding="utf-8")
+        snaps.copy_file_atomic(str(src_f), str(dst_f))
+        self.assertEqual(dst_f.read_text(encoding="utf-8"), "atomic-ok")
+
 
 if __name__ == "__main__":
     unittest.main()

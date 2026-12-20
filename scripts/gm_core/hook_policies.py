@@ -1368,9 +1368,8 @@ def _is_chat_paused_by_director(reg: dict, node: dict, tree_meta: dict) -> bool:
 def _is_paused_safe_internal_cmd(cmd: str, cwd: str) -> bool:
     if not hs._is_safe_internal_script_cmd(cmd, cwd=cwd):
         return False
-    import shlex
     try:
-        tokens = shlex.split(cmd)
+        tokens = hs._split_cmd_tokens(cmd)
     except ValueError:
         return False
     idx = 1

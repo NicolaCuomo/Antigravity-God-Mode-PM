@@ -152,7 +152,8 @@ class GodModeV14TestSuite(unittest.TestCase):
         self.assertEqual(saved["status"], "SAVED")
         acc_file = Path(reg_lib.VALIDATED_ACCESS_PATH)
         self.assertTrue(acc_file.is_file())
-        self.assertEqual(stat.S_IMODE(acc_file.stat().st_mode), 0o600)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(acc_file.stat().st_mode), 0o600)
 
         # Literal secret must be rejected
         bad_secret = _make_fake_token("AIza", "SyFakeGoogleKey0000000000000000000")

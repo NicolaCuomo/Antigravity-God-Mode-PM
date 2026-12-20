@@ -1684,7 +1684,8 @@ class GodModeE2ETests(unittest.TestCase):
             alert_out = json.loads(buf_alert.getvalue())
             self.assertEqual(alert_out["storage"], "temp_sandbox_spool")
             self.assertTrue(os.path.exists(alert_out["spool_path"]))
-            self.assertEqual(os.stat(reg_lib.ALERT_FALLBACK_SPOOL_DIR).st_mode & 0o777, 0o700)
+            if os.name != "nt":
+                self.assertEqual(os.stat(reg_lib.ALERT_FALLBACK_SPOOL_DIR).st_mode & 0o777, 0o700)
 
             # Hook PreInvocation on Orchestrator drains alert spool and surfaces WAITING_HUMAN link
             pre_r1 = god_mode_hook.handle_pre_invocation({"conversationId": orch_r1})
@@ -2587,7 +2588,8 @@ class GodModeE2ETests(unittest.TestCase):
         self.assertEqual(log_out["audit"]["status"], "PASS")
         fb_path = Path(log_out["file_path"])
         self.assertTrue(fb_path.is_file())
-        self.assertEqual(os.stat(fb_path).st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(os.stat(fb_path).st_mode & 0o777, 0o600)
 
         saved_text = fb_path.read_text(encoding="utf-8")
         for forbidden in (dirty_path, dirty_email, dirty_phone, dirty_chat, dirty_secret, private_term):
