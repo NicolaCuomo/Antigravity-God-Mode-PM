@@ -1600,6 +1600,90 @@ class GodModeV21TestSuite(unittest.TestCase):
         self.assertNotIn("orch-orphan", scoped_str)
         self.assertTrue(any(x["chat_id"] == "orch-rad-1" for x in rad_scoped["idle_with_unread_inbox"]))
 
+    def test_22_cross_platform_hooks_windows_python_and_plugin_script_paths(self) -> None:
+        # 1. hooks.json must include Windows-compatible py -3 / python fallbacks across all events
+        hooks_data = json.loads((REPO_ROOT / "hooks.json").read_text(encoding="utf-8"))
+        gm_hooks = hooks_data["god-mode-orchestrator"]
+        cmds: list[str] = []
+        for ev in ("SessionStart", "PreInvocation", "Stop"):
+            for item in gm_hooks.get(ev, []):
+                cmds.append(item["command"])
+        for ev in ("PreToolUse", "PostToolUse"):
+            for grp in gm_hooks.get(ev, []):
+                for item in grp.get("hooks", []):
+                    cmds.append(item["command"])
+        self.assertEqual(len(cmds), 5)
+        for cmd in cmds:
+            self.assertIn("python3 -B scripts/god_mode_hook.py", cmd)
+            self.assertIn("py -3 -B scripts/god_mode_hook.py", cmd)
+            self.assertIn("python -B scripts/god_mode_hook.py", cmd)
+
+        # 2. hook_shell & PreToolUse child guard must honor Windows py -3 / python.exe invocations
+        from gm_core import hook_shell as hs
+
+        gm_py = str(SCRIPTS_DIR / "god_mode.py")
+        sb_py = str(SCRIPTS_DIR / "update_status_bar.py")
+        self.assertTrue(hs._is_safe_internal_script_cmd(f'py -3 -B "{gm_py}" doctor --json'))
+        self.assertTrue(hs._is_safe_internal_script_cmd(f'python.exe -B "{sb_py}" --out "{self.base / "bar.html"}"'))
+
+        ws = self.base / "ws_win_child"
+        (ws / "frontend").mkdir(parents=True, exist_ok=True)
+        reg = reg_lib.empty_registry()
+        reg["trees"]["orch-win"] = {
+            "root_chat_id": "orch-win",
+            "active_regia_id": "orch-win",
+            "project_title": "Win App",
+            "status": "ACTIVE",
+            "workspace_path": str(ws),
+        }
+        reg["nodes"]["child-win"] = {
+            "chat_id": "child-win",
+            "root_chat_id": "orch-win",
+            "parent_chat_id": "orch-win",
+            "role": "figlio",
+            "domain": "frontend",
+            "status": "ACTIVE",
+            "depth": 1,
+            "workspace_path": str(ws),
+            "owned_paths": ["frontend"],
+        }
+        reg_lib.write_json_atomic(reg_lib.REGISTRY_PATH, reg)
+
+        res_py_ro = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-win",
+            "cwd": str(ws),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'py -3 -c "print(42)"'}},
+        })
+        self.assertEqual(res_py_ro.get("decision", "allow"), "allow")
+
+        res_py_mut = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-win",
+            "cwd": str(ws),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "py -3 -c \"open('frontend/a.txt', 'w').write('x')\""}},
+        })
+        self.assertEqual(res_py_mut.get("decision"), "force_ask")
+
+        res_py_gm = god_mode_hook.handle_pre_tool_use({
+            "conversationId": "child-win",
+            "cwd": str(ws),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": f'py -3 -B "{gm_py}" active-links --json'}},
+        })
+        self.assertEqual(res_py_gm.get("decision", "allow"), "allow")
+
+        # 3. SKILL.md (<=80 lines) and cto-sesto-senso/SKILL.md document <GM_SCRIPTS> plugin + standalone path resolution
+        gm_skill = (REPO_ROOT / "skills" / "god-mode" / "SKILL.md").read_text(encoding="utf-8")
+        cto_skill = (REPO_ROOT / "skills" / "cto-sesto-senso" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(gm_skill.splitlines()), 80)
+        self.assertIn("<GM_SCRIPTS>", gm_skill)
+        self.assertIn("../../scripts", gm_skill)
+        self.assertIn("<GM_SCRIPTS>", cto_skill)
+
+        # 4. Synced v2.1.6 plugin manifests
+        root_manifest = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
+        panel_manifest = json.loads((REPO_ROOT / "ui_plugin" / "god-mode-panel" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(root_manifest["version"], "2.1.6")
+        self.assertEqual(panel_manifest["version"], "2.1.6")
+
 
 if __name__ == "__main__":
     unittest.main()

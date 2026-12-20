@@ -13,7 +13,7 @@ One Conductor. Isolated Matryoshka chats. Policy-enforced `PreToolUse` tool boun
 ## Why Use God Mode (Before vs After)
 
 - **Before:** One long chat mixes UI, API, and database edits; repeated compactions erase constraints, parallel tasks overwrite shared manifests, and dozens of unlabelled threads clutter your sidebar.
-- **After (v2.0):** Coordinate multiple independent **Orchestrators (`*0`)** of the same company or client under a lightweight **Company Director (`**D`)** with tracked **Convoys**, human **Approval Gates**, **Multi-Folder Repository Customs** across shared Git codebases, isolated **Child (`*1`, `*2`)** workstreams with 3-level `PreToolUse` policies, and an optional **Native Right Side-Panel (`ui_plugin/god-mode-panel/`)** inside Antigravity.
+- **After (v2.1):** Coordinate multiple independent **Orchestrators (`*0`)** of the same company or client under a lightweight **Company Director (`**D`)** and **Release Regia** with tracked **Convoys**, human **Approval Gates**, **Multi-Folder Repository Customs**, `<200ms` **Stalled-Chat Radar**, **CTO Sesto Senso (`reality-census`)**, isolated **Child (`*1`, `*2`)** workstreams with 3-level `PreToolUse` policies, and an optional **Native Right Side-Panel (`ui_plugin/god-mode-panel/`)** inside Antigravity.
 
 ---
 
@@ -42,7 +42,7 @@ python3 scripts/god_mode.py doctor --access --json
 | :--- | :--- | :--- |
 | **Google Antigravity** | `agy 1.5.14` | Native plugin (`plugin.json`, `hooks.json`, `ConversationService`) |
 | **Python** | `Python 3.10+` | Tested up to Python 3.14; standard library only (zero external `pip` deps) |
-| **Operating System** | macOS (primary tested) | CI verified on macOS, Linux, and Windows (`notify-send` / `osascript` / `noop`) |
+| **Operating System** | macOS, Linux, Windows | Cross-platform `hooks.json` (`python3` / `py -3` / `python`) & CI verified on all 3 OSes |
 
 > Note: Commands that call `ConversationService` (`spawn`, `rollover`, `discover-projects`, `active-links --live-titles`) require `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` injected by an active Antigravity session. Running them from an external terminal prints a 2-line guide instead of a traceback.
 
@@ -62,14 +62,19 @@ python3 scripts/god_mode.py doctor --access --json
 
 ---
 
-## Install & Quick Check
+## Install & Quick Check (macOS, Linux & Windows)
 
 ```bash
 git clone https://github.com/NicolaCuomo/Antigravity-God-Mode-PM.git
 cd Antigravity-God-Mode-PM
 agy plugin validate . --strict
 agy plugin install .
-python3 scripts/god_mode.py doctor --access --json
+```
+
+Or simply paste the repository URL into an Antigravity chat and ask the agent to clone and install the plugin for you. Verify from terminal anytime (`python3` on macOS/Linux, `py -3` or `python` on Windows):
+
+```bash
+python3 -B scripts/god_mode.py doctor --access --json
 ```
 
 If you prefer auto-generating `spec.json` instead of writing JSON by hand:
@@ -103,7 +108,7 @@ python3 scripts/god_mode.py bootstrap --apply --state-dir /tmp/gm_demo
 
 ## Compact Titles, Status Bar & Zero-Leak Privacy
 
-- **Readable Sidebar Titles (v2.1):** Threads use natural-spaced unified titles (`DIRECTOR | Acme Corp — General Command`, `RELEASE | Demo App — Deploy`, `ORCH | Demo App — Main Plan`, `Dept 1 | Demo App — Settings UI (P2)`, or IT `DIRETTORE |`, `RILASCI |`, `REGIA |`, `Reparto 1 |`) while machine tags (`gm`, `tag:...`, `role:...`, `domain:...`, `seq:...`, `date:...`) live in `annotations.tags`, with 100% backward compatibility for `v2.0`, `v1.4`, and legacy `[GM | ...]` titles.
+- **Readable Sidebar Titles & Archive Hygiene (v2.1):** Threads use natural-spaced unified titles (`DIRECTOR | Acme Corp — General Command`, `RELEASE | Demo App — Deploy`, `ORCH | Demo App — Main Plan`, `Dept 1 | Demo App — Settings UI (P2)`, or IT `DIRETTORE |`, `RILASCI |`, `REGIA |`, `Reparto 1 |`) while retired rooms are automatically renamed `X ARCHIVIO | ...` and detached from `conversationGroupId` and live hooks so archived generations never pollute sidebar search. Machine tags (`gm`, `tag:...`, `role:...`, `domain:...`, `seq:...`, `date:...`) live in `annotations.tags` with 100% backward compatibility for `v2.0`, `v1.4`, and legacy `[GM | ...]` titles.
 - **5-Box Status Bar (`scripts/update_status_bar.py`):** Shows `Compact X/3`, explicit memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` & `hook_errors.log` warning banners, and `FOLDER MOVED` / `CARTELLA SPOSTATA` with a 1-line **File -> Open Folder** hint instead of alarming generic errors when a directory moves.
 - **Validated Access Semaphore (`doctor --access` / `access-record`):** Tracks service login readiness (`OK` vs `LOGIN_REQUIRED`) in `chmod 0600` local runtime JSON without storing passwords or cookies, plus read-only MCP server names from `mcp_config.json`.
 - **Private Local Overrides:** Store custom domains, environment isolation pairs, and language (`en` / `it`) outside the repo in `~/.gemini/config/god-mode-local.json` (`python3 scripts/god_mode.py setup-local`).

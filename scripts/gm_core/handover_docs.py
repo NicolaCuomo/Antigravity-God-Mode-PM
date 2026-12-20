@@ -300,17 +300,18 @@ def write_handover_file(
     forb_lines = "\n".join(f"- `{d}`" for d in cantiere.get("forbidden_domains", [])) or "- All files outside your `owned_paths`"
     notes_line = cantiere.get("notes") or "Operate strictly inside your assigned file boundaries."
     god_cli = str(cfg.SCRIPT_DIR / "god_mode.py")
+    py_cmd = "python" if os.name == "nt" else "python3"
 
     if is_cross_project:
         report_cmd = (
-            f'python3 "{god_cli}" bridge-send --from "$ANTIGRAVITY_CONVERSATION_ID" '
+            f'{py_cmd} "{god_cli}" bridge-send --from "$ANTIGRAVITY_CONVERSATION_ID" '
             f'--to "{orchestrator_id}" --kind REPORT --summary "<result summary>"'
         )
-        report_line = f"Cross-project: send `{report_cmd}` and close with `python3 \"{god_cli}\" done --chat-id $ANTIGRAVITY_CONVERSATION_ID`."
+        report_line = f"Cross-project: send `{report_cmd}` and close with `{py_cmd} \"{god_cli}\" done --chat-id $ANTIGRAVITY_CONVERSATION_ID`."
     else:
         report_line = (
             f'Same project: send summary to Orchestrator via `send_message(Recipient="{orchestrator_id}", Message="...")` '
-            f'and close with `python3 "{god_cli}" done --chat-id $ANTIGRAVITY_CONVERSATION_ID`.'
+            f'and close with `{py_cmd} "{god_cli}" done --chat-id $ANTIGRAVITY_CONVERSATION_ID`.'
         )
 
     is_coding = cantiere.get("domain") in cfg.HEAVY_CODING_DOMAINS
@@ -358,10 +359,10 @@ def write_handover_file(
 
 ## (d) Next Step, Reporting, Alerts & Rollover
 1. **First step:** {cantiere.get('first_step') or 'Inspect assigned paths and execute the initial implementation step.'}
-2. **Mandatory status bar on every reply:** `python3 "{str(cfg.SCRIPT_DIR / 'update_status_bar.py')}" --out ~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/stato_5_voci.html --locale OK --git AUTO --build OK --live ATTESA --argomento OK --max-compacts {max_compacts} --nota "<summary>"` and embed `<agent-embed ...>` on line 1.
+2. **Mandatory status bar on every reply:** `{py_cmd} "{str(cfg.SCRIPT_DIR / 'update_status_bar.py')}" --out ~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/stato_5_voci.html --locale OK --git AUTO --build OK --live ATTESA --argomento OK --max-compacts {max_compacts} --nota "<summary>"` and embed `<agent-embed ...>` on line 1.
 3. **Report to Orchestrator:** {report_line}
-4. **If human input is needed:** run `python3 "{god_cli}" alert --chat-id $ANTIGRAVITY_CONVERSATION_ID --code ACTION_REQUIRED --reason "<reason>"` and stop.
-5. **Memory control ({compact_rule}):** check with `python3 "{god_cli}" check --state-dir "{state_dir}" --json`; when rollover is needed, update this handover file and run `python3 "{god_cli}" rollover --state-dir "{state_dir}" --workstream "{slug}" --reason "compact threshold reached"`.{two_wave_line}
+4. **If human input is needed:** run `{py_cmd} "{god_cli}" alert --chat-id $ANTIGRAVITY_CONVERSATION_ID --code ACTION_REQUIRED --reason "<reason>"` and stop.
+5. **Memory control ({compact_rule}):** check with `{py_cmd} "{god_cli}" check --state-dir "{state_dir}" --json`; when rollover is needed, update this handover file and run `{py_cmd} "{god_cli}" rollover --state-dir "{state_dir}" --workstream "{slug}" --reason "compact threshold reached"`.{two_wave_line}
 
 ## (e) Fixed Reporting Format to Orchestrator (Required for Every Department)
 Whenever you update the Orchestrator or complete a step, always use these 4 concise lines:

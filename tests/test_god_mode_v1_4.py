@@ -630,7 +630,7 @@ class GodModeV14TestSuite(unittest.TestCase):
         self.assertIn("Nicola Cuomo", lic_text)
 
         pmeta = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(pmeta["version"], "2.0.0")
+        self.assertEqual(pmeta["version"], "2.1.6")
         self.assertEqual(pmeta["license"], "ELv2")
         self.assertIn("Matryoshka", pmeta["description"])
 

@@ -7,7 +7,7 @@ description: >-
   3-level PreToolUse boundaries (allow/force_ask/deny), and a live 5-box status bar.
 ---
 
-# Antigravity God Mode PM (v2.0.0)
+# Antigravity God Mode PM (v2.1.6 / v2.0.0+ Core)
 
 When the user activates **God Mode**, this chat becomes the **Primary Orchestrator** (`*0`) for that single product or project and coordinates isolated child/grandchild chats (`Orchestrator -> Child -> Grandchild`, `MAX_DEPTH = 2`, `MAX_ACTIVE_CHILDREN = 4`), optionally grouped under a **`**D` Company Director** entity with Convoys, Approval Gates, and Multi-Folder Repo Customs.
 
@@ -35,31 +35,34 @@ When the user activates **God Mode**, this chat becomes the **Primary Orchestrat
 
 ## 3. Status Bar, `CARTELLA SPOSTATA` & Context Rollover
 
-- **5-Box Status Bar (`scripts/update_status_bar.py`):** Renders `Compact X/3`, memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` and `hook_errors.log` banners, and `CARTELLA SPOSTATA` / `FOLDER MOVED` with a 1-line **File -> Open Folder** hint when a folder moved.
-- **Rollover Thresholds:** Coding domains allow max `1` `/compact` and roll over at the 2nd fill (or `>=80%` with `1` compact); non-coding domains warn at `2/3` and roll over by `3/3`, preserving `owned_paths` and unread bridge messages across `R1 -> R2 -> ...`.
+- **5-Box Status Bar (`<GM_SCRIPTS>/update_status_bar.py`):** Renders `Compact X/3`, memory source (`real` / `est.` / `no data`), `WAITING_HUMAN` and `hook_errors.log` banners, and `CARTELLA SPOSTATA` / `FOLDER MOVED` with a 1-line **File -> Open Folder** hint when a folder moved.
+- **Rollover Thresholds:** Coding domains allow max `1` `/compact` and roll over at the 2nd fill (or `>=80%` with `1` compact); non-coding domains warn at `2/3` and roll over by `3/3`, preserving `owned_paths` and unread bridge messages across `R1 -> R2 -> ...` while tagging retired rooms `X ARCHIVIO | ...` and detaching `conversationGroupId`.
 
-## 4. Essential CLI (`scripts/god_mode.py`)
+## 4. Essential CLI (`<GM_SCRIPTS>/god_mode.py`)
+
+Resolve `<GM_SCRIPTS>` from this `SKILL.md` path: `<SKILL_DIR>/../../scripts` (plugin install at `~/.gemini/config/plugins/antigravity-god-mode-pm/scripts`), `<SKILL_DIR>/scripts` (standalone `~/.gemini/config/skills/god-mode/scripts`), or `./scripts` in the repo; on Windows use `py -3 -B` or `python -B` instead of `python3 -B`.
 
 ```bash
-python3 scripts/god_mode.py doctor --access --json
-python3 scripts/god_mode.py bootstrap --dry-run
-python3 scripts/god_mode.py init --state-dir "<ARTIFACT_DIR>/gm_<name>" --project-title "<Project>"
-python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/gm_<name>" --mode 3-tier --create-worktrees --apply
-python3 scripts/god_mode.py plan --state-dir "<ARTIFACT_DIR>/gm_<name>" --spec "<ARTIFACT_DIR>/gm_<name>/spec.json"
-python3 scripts/god_mode.py spawn --state-dir "<ARTIFACT_DIR>/gm_<name>"
-python3 scripts/god_mode.py spawn-child --parent "<id>" --title "<Topic>" --domain frontend --owned-paths "<path>"
-python3 scripts/god_mode.py director-init --entity-name "Acme Corp" --tier enterprise_client --attach-roots "<root_id>"
-python3 scripts/god_mode.py director-attach --entity-id ent-acme-corp --root-id "<root_id>"
-python3 scripts/god_mode.py director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Approved"
-python3 scripts/god_mode.py director-hold --chat-id "<id>" --pause --reason "<why>"
-python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "API Sync" --from-root "<r1>" --to-root "<r2>"
-python3 scripts/god_mode.py refinery-check --json
-python3 scripts/god_mode.py active-links --live-titles
-python3 scripts/god_mode.py rollover --state-dir "<ARTIFACT_DIR>/gm_<name>" --workstream "<slug>"
-python3 scripts/god_mode.py done --chat-id "<id>" --summary "<result>"
-python3 scripts/god_mode.py verify-integration --command "<test_cmd>"
-python3 scripts/god_mode.py reality-census --repo "<repo_path>" --files "<file1>" --ollama-premortem --json
-python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" [--cloud-target "<proj_id>"]
-python3 scripts/god_mode.py release-regia-status --json
-python3 scripts/god_mode.py bridge-send --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --deploy-order "api->web" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
+python3 -B "<GM_SCRIPTS>/god_mode.py" doctor --access --json
+python3 -B "<GM_SCRIPTS>/god_mode.py" bootstrap --dry-run
+python3 -B "<GM_SCRIPTS>/god_mode.py" init --state-dir "<ARTIFACT_DIR>/gm_<name>" --project-title "<Project>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" env-init --state-dir "<ARTIFACT_DIR>/gm_<name>" --mode 3-tier --create-worktrees --apply
+python3 -B "<GM_SCRIPTS>/god_mode.py" plan --state-dir "<ARTIFACT_DIR>/gm_<name>" --spec "<ARTIFACT_DIR>/gm_<name>/spec.json"
+python3 -B "<GM_SCRIPTS>/god_mode.py" spawn --state-dir "<ARTIFACT_DIR>/gm_<name>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" spawn-child --parent "<id>" --title "<Topic>" --domain frontend --owned-paths "<path>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" director-init --entity-name "Acme Corp" --tier enterprise_client --attach-roots "<root_id>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" director-attach --entity-id ent-acme-corp --root-id "<root_id>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Approved"
+python3 -B "<GM_SCRIPTS>/god_mode.py" director-hold --chat-id "<id>" --pause --reason "<why>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" convoy-create --entity-id ent-acme-corp --title "API Sync" --from-root "<r1>" --to-root "<r2>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" radar --entity-id ent-acme-corp --json
+python3 -B "<GM_SCRIPTS>/god_mode.py" refinery-check --json
+python3 -B "<GM_SCRIPTS>/god_mode.py" active-links --live-titles
+python3 -B "<GM_SCRIPTS>/god_mode.py" rollover --state-dir "<ARTIFACT_DIR>/gm_<name>" --workstream "<slug>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" done --chat-id "<id>" --summary "<result>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" verify-integration --command "<test_cmd>"
+python3 -B "<GM_SCRIPTS>/god_mode.py" reality-census --repo "<repo_path>" --files "<file1>" --ollama-premortem --json
+python3 -B "<GM_SCRIPTS>/god_mode.py" release-regia-set --chat-id "<regia_id>" [--cloud-target "<proj_id>"]
+python3 -B "<GM_SCRIPTS>/god_mode.py" release-regia-status --json
+python3 -B "<GM_SCRIPTS>/god_mode.py" bridge-send --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --deploy-order "api->web" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
 ```

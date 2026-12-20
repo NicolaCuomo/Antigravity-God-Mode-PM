@@ -139,7 +139,7 @@ class GodModePanelTestSuite(unittest.TestCase):
         plugin_manifest = json.loads((PANEL_ROOT / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin_manifest["name"], "god-mode-panel")
         self.assertEqual(plugin_manifest["displayName"], "God Mode Company Director")
-        self.assertEqual(plugin_manifest["version"], "2.0.0")
+        self.assertEqual(plugin_manifest["version"], "2.1.6")
         self.assertIn("Company Director", plugin_manifest["description"])
 
         sidecar_manifest = json.loads((SIDECAR_DIR / "sidecar.json").read_text(encoding="utf-8"))

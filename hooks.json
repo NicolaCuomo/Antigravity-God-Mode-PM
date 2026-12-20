@@ -4,14 +4,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 scripts/god_mode_hook.py --event SessionStart",
+        "command": "python3 -B scripts/god_mode_hook.py --event SessionStart || py -3 -B scripts/god_mode_hook.py --event SessionStart || python -B scripts/god_mode_hook.py --event SessionStart",
         "timeout": 8
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 scripts/god_mode_hook.py --event PreInvocation",
+        "command": "python3 -B scripts/god_mode_hook.py --event PreInvocation || py -3 -B scripts/god_mode_hook.py --event PreInvocation || python -B scripts/god_mode_hook.py --event PreInvocation",
         "timeout": 8
       }
     ],
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 scripts/god_mode_hook.py --event PreToolUse",
+            "command": "python3 -B scripts/god_mode_hook.py --event PreToolUse || py -3 -B scripts/god_mode_hook.py --event PreToolUse || python -B scripts/god_mode_hook.py --event PreToolUse",
             "timeout": 5
           }
         ]
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 scripts/god_mode_hook.py --event PostToolUse",
+            "command": "python3 -B scripts/god_mode_hook.py --event PostToolUse || py -3 -B scripts/god_mode_hook.py --event PostToolUse || python -B scripts/god_mode_hook.py --event PostToolUse",
             "timeout": 5
           }
         ]
@@ -42,7 +42,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python3 scripts/god_mode_hook.py --event Stop",
+        "command": "python3 -B scripts/god_mode_hook.py --event Stop || py -3 -B scripts/god_mode_hook.py --event Stop || python -B scripts/god_mode_hook.py --event Stop",
         "timeout": 8
       }
     ]

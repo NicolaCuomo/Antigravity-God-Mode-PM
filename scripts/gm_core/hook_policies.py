@@ -1289,6 +1289,8 @@ def _is_paused_safe_internal_cmd(cmd: str, cwd: str) -> bool:
             "refinery-check",
             "release-regia-status",
             "reality-census",
+            "radar",
+            "stalled-radar",
             "ack",
         )
     return False

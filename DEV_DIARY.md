@@ -4,6 +4,19 @@ A concise, zero-leak record of real-world field lessons that drove architectural
 
 ---
 
+## v2.1.6 (2026-12-20) — True Out-of-the-Box Cross-Platform Install, Archive Unplugging & Release Control Tower
+
+### 1. Eliminating Hidden First-Install Friction Across macOS, Linux, and Windows
+Validating the plugin from a brand-new external user's perspective surfaced two classic "works on the author's machine" traps: `hooks.json` invoked `python3` directly (which fails on standard Windows Python installs that expose `py -3` or `python.exe`), and `SKILL.md` showed repo-relative `scripts/god_mode.py` paths that break as soon as a user opens an empty project folder outside the plugin directory. Chaining `python3 -B -> py -3 -B -> python -B` in `hooks.json` (which preserves `stdin` intact across missing binaries), teaching `hook_shell.py` to normalize `.exe` and `py` launchers, and resolving `<GM_SCRIPTS>` directly from the loaded `SKILL.md` path makes `agy plugin install .` work out of the box on every platform.
+
+### 2. Why Archived Rooms Needed `X ARCHIVIO |` Renaming and Permanent Group Unplugging
+Archiving superseded chats after `Compact X/3` rollovers hid them from the default list, but typing `Director` or `Regia` in sidebar search still surfaced dozens of retired generations, and shared `conversationGroupId` links kept associating old rooms with active threads. Prefixing retired titles with `X ARCHIVIO | ... (ex-Dir / ex-Reg / ex-Ril / ex-Rep)`, clearing `conversationGroupId`, short-circuiting hooks on retired nodes, and routing `bridge-send` to the active successor permanently isolates history from live operations.
+
+### 3. Release Control Tower, `reality-census`, Return-Receipts & Sub-500ms Stalled Radar
+Running parallel multi-repo entities exposed three operational hazards: sibling repositories sharing a cloud project target, unacknowledged handoffs causing ping-pong wakeups, and dormant rooms holding unread bridge messages. Binding `release-regia-set` to composite `(repo_key, cloud_target)` keys paired with `<2.5s` `reality-census`, single-shot `--expect-reply` Return-Receipts, native same-project `send_message` primary delivery, and a single-RPC `<500ms` read-only `radar` keeps multi-chat delivery deterministic at zero idle token cost.
+
+---
+
 ## v1.4.0 (2026-12-05) — Prompt Diet, Doctor, 3-Level Hook Hardening & Modular Split
 
 ### 1. Putting `SKILL.md` on a Diet and Shortening Chat Titles

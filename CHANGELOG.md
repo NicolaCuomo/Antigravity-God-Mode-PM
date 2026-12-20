@@ -4,6 +4,23 @@ All notable changes to this plugin are documented in this file following [Keep a
 
 ---
 
+## [2.1.6] - 2026-12-20
+
+### Added
+- **Cross-Platform Windows / macOS / Linux Plugin Portability (`hooks.json`, `gm_core/hook_shell.py`, `gm_core/handover_docs.py`, `skills/*/SKILL.md`)**:
+  - Updated `hooks.json` lifecycle commands with automatic `python3 -B -> py -3 -B -> python -B` fallback so out-of-the-box `agy plugin install .` runs cleanly on Windows (`cmd /c` with Python Launcher `py.exe` or `python.exe`) as well as macOS and Linux (`sh -c`) while preserving `stdin` hook payloads intact.
+  - Extended `hook_shell.py` binary normalizers (`_normalize_cli_binary_name`, `_is_python_exe`) and child `PreToolUse` AST/script guards to recognize `py`, `py.exe`, `python.exe`, and `python3.exe`, plus plugin-installed script paths (`~/.gemini/config/plugins/antigravity-god-mode-pm/scripts/`).
+  - Documented deterministic `<GM_SCRIPTS>` resolution from `SKILL.md` (`<SKILL_DIR>/../../scripts` for plugin installs and `<SKILL_DIR>/scripts` for standalone skill installs) across `god-mode` and `cto-sesto-senso`.
+- **Unified v2.1 Naming, Permanent Archive Unplugging & Hierarchy Self-Healing (`gm_core/naming.py`, `entity_director.py`, `orchestrator_ops.py`, `hook_policies.py`)**:
+  - Standardized natural-spaced sidebar titles (`DIRECTOR | <Entity> — <Topic>`, `RELEASE | ...`, `ORCH | ...`, `Dept <N> | ... (P<N>)` and IT equivalents) with full legacy parser compatibility.
+  - Retired/rolled-over rooms are automatically renamed `X ARCHIVIO | ... (ex-Dir / ex-Reg / ex-Ril / ex-Rep)`, detached from `conversationGroupId`, short-circuited to `{}` in `PreInvocation`/`PostToolUse`, and guarded/redirected on `bridge-send`.
+  - Added `director-rollover`, `hierarchy-audit` (including manual rollover transcript detection and paginated `ListConversations(includeArchived=True)` cleanup), single-shot `--expect-reply` Return-Receipt callbacks (`pending_callbacks`), Zero-Leak own-Director redirect hints, and sub-500ms read-only `radar` / `stalled-radar`.
+- **Release & Deploy Gatekeeper + CTO Sesto Senso (`gm_core/entity_director.py`, `scripts/reality_census_local.py`, `skills/cto-sesto-senso/SKILL.md`)**:
+  - Added composite `(repo_key, cloud_target)` Release Regia binding (`release-regia-set`, `release-regia-status`), selective staging guards (blocking `git add .`/`-A`/`-u` and `git commit -a` in coding children), `--ports-manifest` handoff metadata, AST-verified read-only `python3 -c` / `py -3 -c` and read-only `xargs` allowances in child rooms, and `<2.5s` Zero-Leak `reality-census` (worktree-aware Cloud-Twins, Port-Twins, Blast-Radius, and optional local Ollama pre-mortem).
+  - Added `director-hold` pause/resume governance, Briefing Director vertical tree view, and native Android Director companion app (`android_app/`).
+
+---
+
 ## [2.0.0] - 2026-12-07
 
 ### Added

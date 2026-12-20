@@ -27,10 +27,10 @@ Trigger this 4-step protocol automatically whenever ANY of the following holds:
 
 ### Step 1 — Local Reality Census (`< 2.5s`, 100% Read-Only & Zero-Leak)
 
-Run the deterministic local census on the target repository and candidate files (never reading `.env` secrets):
+Resolve `<GM_SCRIPTS>` relative to this `SKILL.md` path (`<SKILL_DIR>/../../scripts` when installed as the `antigravity-god-mode-pm` plugin, `~/.gemini/config/skills/god-mode/scripts` when installed standalone, or `./scripts` in the repository; on Windows use `py -3 -B` or `python -B`), then run the deterministic local census on the target repository and candidate files (never reading `.env` secrets):
 
 ```bash
-python3 scripts/god_mode.py reality-census \
+python3 -B "<GM_SCRIPTS>/god_mode.py" reality-census \
   --repo "<repo_path>" \
   --files "<rel_file_1>" "<rel_file_2>" \
   --idea "<one-line change intent>" \

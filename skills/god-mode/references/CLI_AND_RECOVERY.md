@@ -1,4 +1,4 @@
-# God Mode CLI, Domains & Recovery Reference (v2.0.0)
+# God Mode CLI, Domains & Recovery Reference (v2.1.6)
 
 Read this reference on demand when running advanced orchestration, Company Director governance, Convoys, diagnostics, overrides, or recovery operations.
 
@@ -30,7 +30,9 @@ Use `python3 scripts/god_mode.py setup-local --preset <software|creative|marketi
 
 ---
 
-## 3. Advanced CLI Commands (`scripts/god_mode.py`)
+## 3. Advanced CLI Commands (`<GM_SCRIPTS>/god_mode.py`)
+
+Resolve `<GM_SCRIPTS>` from `SKILL.md`: `<SKILL_DIR>/../../scripts` (plugin install at `~/.gemini/config/plugins/antigravity-god-mode-pm/scripts`), `<SKILL_DIR>/scripts` (standalone `~/.gemini/config/skills/god-mode/scripts`), or `./scripts` inside the source repo. On Windows, invoke `py -3 -B` or `python -B` instead of `python3`.
 
 ```bash
 # Diagnostics, validated access semaphore, and zero-spec project detection
@@ -62,6 +64,9 @@ python3 scripts/god_mode.py director-attach --entity-id ent-acme-corp --root-id 
 python3 scripts/god_mode.py director-detach --entity-id ent-acme-corp --root-id "<root_id>"
 python3 scripts/god_mode.py director-gate --entity-id ent-acme-corp --gate deploy --state unlocked --note "Human release sign-off"
 python3 scripts/god_mode.py director-status --entity-id ent-acme-corp --json
+python3 scripts/god_mode.py director-rollover --entity-id ent-acme-corp --new-chat-id "<new_dir_id>" --json
+python3 scripts/god_mode.py hierarchy-audit --entity-id ent-acme-corp --apply --json
+python3 scripts/god_mode.py radar --entity-id ent-acme-corp --stale-minutes 30 --json
 python3 scripts/god_mode.py convoy-create --entity-id ent-acme-corp --title "Checkout Schema Sync" --from-root "<root_a>" --to-root "<root_b>" --step-note "Deliver OpenAPI spec"
 python3 scripts/god_mode.py convoy-advance --convoy-id "<cv_id>" --status READY_FOR_REVIEW --step-note "Spec validated" --notify-back
 python3 scripts/god_mode.py convoy-list --entity-id ent-acme-corp --json
@@ -69,7 +74,7 @@ python3 scripts/god_mode.py refinery-check --workspace "<repo_or_worktree_path>"
 python3 scripts/god_mode.py reality-census --repo "<repo_path>" --files "<file1>" "<file2>" --idea "<change>" --ollama-premortem --json
 python3 scripts/god_mode.py release-regia-set --chat-id "<regia_id>" --cloud-target "<proj_id>" --json
 python3 scripts/god_mode.py release-regia-status --json
-python3 scripts/god_mode.py bridge-send --from "<from_id>" --to "<regia_id>" --kind HANDOFF --summary "<delta>" --deploy-env staging --deploy-order "db->api->hosting" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
+python3 scripts/god_mode.py bridge-send --from "<from_id>" --to "<regia_id>" --kind HANDOFF --summary "<delta>" --expect-reply --deploy-env staging --deploy-order "db->api->hosting" --ports-manifest "port=8080,reload=false,stale_after_commit=true"
 
 # Environment isolation, promotion, snapshots, rollback & emergency controls
 python3 scripts/god_mode.py env-init --state-dir "<ARTIFACT_DIR>/god_mode_<name>" --mode 3-tier --create-worktrees --apply

@@ -57,7 +57,7 @@ SAFE_READONLY_CMD_RX = re.compile(
     r"^\s*(?:"
     r"git\s+" + _GIT_GLOBAL_OPTS_RX + r"(?:status|diff|log|show|branch|rev-parse|ls-files)"
     r"|ls|cat|head|tail|wc|pwd|which|echo|grep|rg|find|stat"
-    r"|pytest|python3?\s+(?:-B\s+)?(?:-m\s+(?:pytest|py_compile|unittest)|(?:[^\s]+/)?security_audit\.py)"
+    r"|pytest|(?:python3?(?:\.exe)?|py(?:\.exe)?(?:\s+-3(?:\.\d+)?)?)\s+(?:-B\s+)?(?:-m\s+(?:pytest|py_compile|unittest)|(?:[^\s]+[/\\])?security_audit\.py)"
     r"|npm\s+(?:run\s+(?:build|lint|typecheck|test)|test)|npx\s+tsc"
     r")\b",
     re.IGNORECASE,
@@ -74,7 +74,7 @@ EXTENDED_PROD_MUTATE_CMD_RX = re.compile(
     re.IGNORECASE,
 )
 INLINE_SCRIPT_EXEC_RX = re.compile(
-    r"(?:^|[;&|({\s])(?:python3?(?:\.\d+)?\s+(?:[^\s;&|()]*\s+)?-c\b|(?:ba|z)?sh\s+(?:-[a-zA-Z]+\s+)*-c\b|node\s+(?:--eval|-e|-p|--print)\b|perl\s+-[ep]\b|ruby\s+-e\b|sed\s+-i\b|find\b.+-(?:delete|exec|execdir|ok|okdir)\b)",
+    r"(?:^|[;&|({\s])(?:(?:python3?(?:\.\d+)?(?:\.exe)?|py(?:\.exe)?)\s+(?:[^\s;&|()]*\s+)*-c\b|(?:ba|z)?sh\s+(?:-[a-zA-Z]+\s+)*-c\b|node(?:\.exe)?\s+(?:--eval|-e|-p|--print)\b|perl\s+-[ep]\b|ruby\s+-e\b|sed\s+-i\b|find\b.+-(?:delete|exec|execdir|ok|okdir)\b)",
     re.IGNORECASE,
 )
 DEPLOY_CMD_RX = re.compile(
@@ -443,8 +443,7 @@ def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
         return False
     if len(tokens) < 2:
         return False
-    exe_base = os.path.basename(tokens[0]).lower()
-    if exe_base not in ("python", "python3") and not exe_base.startswith("python3."):
+    if not _is_python_exe(tokens[0]):
         return False
 
     idx = 1
@@ -466,10 +465,17 @@ def _is_safe_internal_script_cmd(cmd: str, cwd: str = "") -> bool:
         os.path.realpath(str(SCRIPT_DIR / "reality_census_local.py")),
         os.path.realpath(os.path.expanduser("~/.gemini/config/skills/vibe-coding-guardian/scripts/update_status_bar.py")),
     }
+    for install_dir in (
+        "~/.gemini/config/plugins/antigravity-god-mode-pm/scripts",
+        "~/.gemini/config/skills/god-mode/scripts",
+    ):
+        exp_dir = os.path.expanduser(install_dir)
+        for sname in ("update_status_bar.py", "god_mode.py", "reality_census_local.py"):
+            allowed_scripts.add(os.path.realpath(os.path.join(exp_dir, sname)))
     if script_real not in allowed_scripts:
         return False
     # Child chats should not disable global hooks directly via CLI
-    if script_real == os.path.realpath(str(SCRIPT_DIR / "god_mode.py")) and idx + 1 < len(tokens):
+    if os.path.basename(script_real).lower() == "god_mode.py" and idx + 1 < len(tokens):
         if tokens[idx + 1] == "disable":
             return False
     return True
@@ -819,6 +825,10 @@ _VERCEL_NON_DEPLOY_SUBCMDS = frozenset({
 
 def _normalize_cli_binary_name(raw_tok: str) -> str:
     base = os.path.basename(str(raw_tok or "").replace("\\", "/")).lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if base.endswith(ext) and len(base) > len(ext):
+            base = base[: -len(ext)]
+            break
     if "@" in base and not base.startswith("@"):
         base = base.split("@", 1)[0]
     if base == "firebase-tools":
@@ -826,6 +836,11 @@ def _normalize_cli_binary_name(raw_tok: str) -> str:
     if base == "netlify-cli":
         return "netlify"
     return base
+
+
+def _is_python_exe(raw_tok: str) -> bool:
+    base = _normalize_cli_binary_name(raw_tok)
+    return base in ("python", "python3", "py") or base.startswith("python3.")
 
 
 def _resolve_dir_token(raw_dir: str, base_cwd: str) -> str:
@@ -1130,7 +1145,7 @@ def _is_non_mutating_inspection_segment(seg: list[str]) -> bool:
     # Never exempt inline code execution (-c / -e) via trailing --dry-run/--help argv tricks
     if verb in ("bash", "sh", "zsh") and "-c" in rest:
         return False
-    if (verb in ("python", "python3") or verb.startswith("python3.")) and "-c" in rest:
+    if _is_python_exe(verb) and "-c" in rest:
         return False
     if verb in ("node", "nodejs", "bun") and any(f in rest for f in ("-e", "--eval", "-p", "--print")):
         return False
@@ -1151,7 +1166,7 @@ def _is_non_mutating_inspection_segment(seg: list[str]) -> bool:
         if git_sub in ("diff", "log", "show", "status", "blame", "grep", "ls-files", "rev-parse", "describe", "shortlog"):
             return True
 
-    if verb in ("python", "python3") or verb.startswith("python3."):
+    if _is_python_exe(verb):
         idx = 0
         while idx < len(clean_rest) and clean_rest[idx].startswith("-"):
             if clean_rest[idx] == "-m" and idx + 1 < len(clean_rest):
@@ -1509,7 +1524,7 @@ def detect_all_deploy_commands(
                     break
             continue
 
-        if verb in ("python", "python3") or verb.startswith("python3."):
+        if _is_python_exe(verb):
             idx = 0
             inline_hit = None
             while idx < len(rest) and rest[idx].startswith("-"):
@@ -2056,8 +2071,7 @@ def _is_sanctioned_promote_or_rollback(
         return False, None
     if len(tokens) < 3:
         return False, None
-    exe_base = os.path.basename(tokens[0]).lower()
-    if exe_base not in ("python", "python3") and not exe_base.startswith("python3."):
+    if not _is_python_exe(tokens[0]):
         return False, None
 
     idx = 1
@@ -2948,11 +2962,10 @@ _READONLY_OPEN_MODES = frozenset({"r", "rb", "rt", "rU", "br", "tr", "Ur"})
 
 
 def _extract_inline_python_code_from_seg(seg: list[str]) -> str | None:
-    """Returns inline Python code from `python[3] -c <code>` segments, else None."""
+    """Returns inline Python code from `python[3]/py -c <code>` segments, else None."""
     if not seg:
         return None
-    verb = _normalize_cli_binary_name(seg[0])
-    if verb not in ("python", "python3") and not verb.startswith("python3."):
+    if not _is_python_exe(seg[0]):
         return None
     i = 1
     while i < len(seg):
@@ -3228,7 +3241,7 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
     # If owned_paths is set, verify direct script invocations (python/node/sh <script>) stay in allowed scopes
     if owned:
         home_gemini_cfg = os.path.realpath(os.path.expanduser("~/.gemini/config"))
-        script_runners = {"python", "python3", "node", "bash", "sh", "zsh"}
+        script_runners = {"python", "python3", "py", "node", "bash", "sh", "zsh"}
         safe_check_scripts = {"update_status_bar.py", "pre_deploy_check.py", "reality_census_local.py", "security_audit.py", "god_mode.py"}
         for raw_seg, cur_cwd, _seg_subs, _rin, _rout in scoped_segments:
             if not raw_seg:
@@ -3236,12 +3249,12 @@ def _is_verified_safe_child_shell(cmd: str, cwd: str, ws_path: str, owned: list[
             seg = _strip_wrapper_tokens(raw_seg)
             if not seg:
                 continue
-            verb = os.path.basename(seg[0]).lower()
+            verb = _normalize_cli_binary_name(seg[0])
             if verb in ("cd", "pushd"):
                 continue
             if _is_shell_syntax_check(verb, seg[1:]):
                 continue
-            if verb in script_runners or verb.startswith("python3."):
+            if verb in script_runners or _is_python_exe(verb):
                 if _extract_inline_python_code_from_seg(seg) is not None:
                     continue
                 idx = 1
